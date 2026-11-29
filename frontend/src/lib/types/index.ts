@@ -10,6 +10,7 @@ export interface Track {
   cover_original_url: string | null;
   cover_thumbhash?: string;
   hls_url: string;
+  opus_url?: string;
   tags?: TrackTag[];
 }
 

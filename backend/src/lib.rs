@@ -24,6 +24,7 @@ mod hls;
 pub mod media;
 /// Library records and media edit requests.
 pub mod models;
+mod opus;
 mod player;
 /// Bounded subprocess execution.
 pub mod process;

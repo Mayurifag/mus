@@ -17,8 +17,11 @@ export class AudioService {
   private isSeeking = false;
   private currentTrackId: string | null = null;
   private pendingHlsUrl: string | null = null;
+  private pendingOpusUrl: string | null = null;
   private hasRequestedLoad = false;
+  private playAttempt: Promise<void> | null = null;
   private pendingInitialTime: number | null = null;
+  private hasReloadedHls = false;
   private hls: Hls | null = null;
   private pendingMediaSource: MediaSource | null = null;
   private readonly initialTitle =
@@ -53,12 +56,13 @@ export class AudioService {
   }
 
   private handlePlay = (): void => {
-    if (this.currentTrackId === null) return;
+    if (this.currentTrackId === null || this.audio.paused) return;
     this._isPlaying.set(true);
     updateMediaSessionPlaybackState(true);
   };
 
   private handlePause = (): void => {
+    if (!this.audio.paused || !this.isPlaying) return;
     this._isPlaying.set(false);
     if (this.currentTrackId !== null) updateMediaSessionPlaybackState(false);
   };
@@ -86,22 +90,68 @@ export class AudioService {
   private handleEnded = (): void => {
     if (this.currentTrackId === null) return;
     if (this.isRepeat) {
-      if (this.audio) {
-        this.audio.currentTime = 0;
-        this.audio.play().catch((error) => {
-          console.error("Error replaying audio:", error);
-          this.pause();
-        });
-      }
+      this.audio.currentTime = 0;
+      this.play();
     } else {
       trackStore.nextTrack(true);
     }
   };
 
   private handleError = (): void => {
+    if (this.fallbackFromOpus()) return;
+    const error = this.audio.error;
+    const nativeHlsFailure =
+      this.hasRequestedLoad &&
+      this.hls === null &&
+      this.pendingMediaSource === null &&
+      error &&
+      error.code !== error.MEDIA_ERR_ABORTED;
+    if (nativeHlsFailure && this.reloadHls()) return;
     console.error("Audio playback error occurred");
-    this.pause();
+    if (nativeHlsFailure) this.stopFailedHls();
+    else this.pause();
   };
+
+  private fallbackFromOpus(): boolean {
+    if (!this.hasRequestedLoad || this.pendingOpusUrl === null) return false;
+    this.pendingOpusUrl = null;
+    if (!this.restartStream()) this.pause();
+    return true;
+  }
+
+  private reloadHls(): boolean {
+    if (this.hasReloadedHls) return false;
+    this.hasReloadedHls = true;
+    return this.restartStream();
+  }
+
+  private restartStream(): boolean {
+    const resume =
+      this.playAttempt !== null || this.isPlaying || !this.audio.paused;
+    this.retainStreamPosition();
+    if (this.hls) this.resetMedia();
+    this.hasRequestedLoad = false;
+    if (!this.loadSource()) {
+      this.resetMedia();
+      return false;
+    }
+    if (resume) this.play();
+    return true;
+  }
+
+  private stopFailedHls(): void {
+    this.retainStreamPosition();
+    this.pause();
+    this.resetMedia();
+    this.hasRequestedLoad = false;
+  }
+
+  private retainStreamPosition(): void {
+    this.pendingInitialTime ??= this.isSeeking
+      ? this.currentTime
+      : this.audio.currentTime;
+    this._currentBufferedRanges.set([]);
+  }
 
   private handleProgress = (): void => {
     this.updateBufferedRanges();
@@ -132,6 +182,14 @@ export class AudioService {
 
   private loadSource(): boolean {
     if (this.hasRequestedLoad) return true;
+    this.playAttempt = null;
+    if (this.pendingOpusUrl !== null) {
+      this.hasRequestedLoad = true;
+      this.audio.src = this.pendingOpusUrl;
+      this.audio.load();
+      return true;
+    }
+
     const url = this.pendingHlsUrl;
     if (url === null) return false;
     this.hasRequestedLoad = true;
@@ -164,14 +222,23 @@ export class AudioService {
       if (!Hls.isSupported())
         throw new Error("MediaSource HLS is not supported");
 
-      this.hls = new Hls({ preferManagedMediaSource: false });
-      this.hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
-        console.error("HLS playback error occurred", data);
-        this.pause();
+      const hls = new Hls({
+        preferManagedMediaSource: false,
+        startPosition: this.pendingInitialTime ?? -1,
       });
-      this.hls.loadSource(url);
-      this.hls.attachMedia({ media: this.audio, mediaSource });
+      this.hls = hls;
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (this.hls !== hls) return;
+        const missingSegment =
+          data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR &&
+          data.response?.code === 404;
+        if (missingSegment && this.reloadHls()) return;
+        if (!missingSegment && !data.fatal) return;
+        console.error("HLS playback error occurred", data);
+        this.stopFailedHls();
+      });
+      hls.loadSource(url);
+      hls.attachMedia({ media: this.audio, mediaSource });
       this.pendingMediaSource = null;
     } catch (error) {
       if (this.pendingMediaSource !== mediaSource) return;
@@ -183,18 +250,22 @@ export class AudioService {
   }
 
   private resetMedia(): void {
-    if (this.pendingMediaSource) {
-      URL.revokeObjectURL(this.audio.src);
-      this.pendingMediaSource = null;
-    }
+    this.playAttempt = null;
+    const mediaSourceUrl =
+      this.pendingMediaSource !== null || this.hls !== null
+        ? this.audio.src
+        : null;
+    this.pendingMediaSource = null;
     this.hls?.destroy();
     this.hls = null;
+    if (mediaSourceUrl !== null) URL.revokeObjectURL(mediaSourceUrl);
     this.audio.removeAttribute("src");
     this.audio.load();
   }
 
   private handlePlayError(error: DOMException): void {
     if (error.name === "AbortError") return;
+    if (error.name === "NotSupportedError" && this.fallbackFromOpus()) return;
 
     if (error.name === "NotAllowedError") {
       toast.info("Tap play to resume");
@@ -224,7 +295,10 @@ export class AudioService {
     if (shouldUpdateSource) {
       if (this.hasRequestedLoad) this.resetMedia();
       this.hasRequestedLoad = false;
+      this.hasReloadedHls = false;
       this.pendingHlsUrl = track.hls_url;
+      this.pendingOpusUrl =
+        track.opus_url && this.supportsOpus ? track.opus_url : null;
       this.pendingInitialTime = initialTime;
       this._currentTime.set(initialTime);
       this._duration.set(0);
@@ -238,12 +312,25 @@ export class AudioService {
 
   play(): void {
     if (this.currentTrackId !== null && this.loadSource()) {
-      this.audio.play().catch((error) => this.handlePlayError(error));
+      const attempt = this.audio.play();
+      this.playAttempt = attempt;
+      void attempt.then(
+        () => {
+          if (this.playAttempt === attempt) this.playAttempt = null;
+        },
+        (error) => {
+          if (this.playAttempt !== attempt) return;
+          this.handlePlayError(error);
+          if (this.playAttempt === attempt) this.playAttempt = null;
+        },
+      );
     }
   }
 
   pause(): void {
+    this.playAttempt = null;
     this.audio.pause();
+    this.handlePause();
   }
 
   setVolume(volume: number): void {
@@ -290,6 +377,10 @@ export class AudioService {
 
   get isPlaying(): boolean {
     return get(this._isPlaying);
+  }
+
+  get supportsOpus(): boolean {
+    return Boolean(this.audio.canPlayType('audio/ogg; codecs="opus"'));
   }
 
   get currentTime(): number {
@@ -368,8 +459,10 @@ export class AudioService {
   private clearSource(): void {
     this.currentTrackId = null;
     this.pendingHlsUrl = null;
+    this.pendingOpusUrl = null;
     this.pendingInitialTime = null;
     this.hasRequestedLoad = false;
+    this.hasReloadedHls = false;
     this.isSeeking = false;
     this.pause();
     this.resetMedia();

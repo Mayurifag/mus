@@ -6,7 +6,7 @@ use axum::{
     middleware::{self, Next},
     response::Response,
     routing::{get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde_json::{json, Value};
 use tower_http::{
@@ -22,9 +22,11 @@ use static_assets::static_asset;
 
 use crate::{
     artwork::{search_artwork, stream_artwork},
+    derived::StreamDigests,
     downloads::{confirm_download, fetch_metadata, start_download},
     events::{track_updates, trigger_event},
-    hls::{get_hls_playlist, get_hls_segment},
+    hls::{get_hls_playlist, get_hls_segment, redirect_legacy_hls, verified_hls_url},
+    opus::{get_opus, track_opus_url},
     player::{get_player_state, save_player_state},
     state::AppState,
     system::{get_permissions, get_system_info, rescan, update_yt_dlp},
@@ -50,6 +52,10 @@ static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// # }
 /// ```
 pub fn app(state: AppState) -> Router {
+    app_with_stream_digests(state, StreamDigests::default())
+}
+
+pub(crate) fn app_with_stream_digests(state: AppState, digests: StreamDigests) -> Router {
     Router::new()
         .route("/api/healthcheck.json", get(healthcheck))
         .route("/api/v1/tracks", get(get_tracks))
@@ -65,8 +71,19 @@ pub fn app(state: AppState) -> Router {
             "/api/v1/tracks/{id}",
             patch(update_track).delete(delete_track),
         )
-        .route("/api/v1/tracks/{id}/hls/index.m3u8", get(get_hls_playlist))
-        .route("/api/v1/tracks/{id}/hls/{segment}", get(get_hls_segment))
+        .route(
+            &verified_hls_url("{id}", "index.m3u8"),
+            get(get_hls_playlist),
+        )
+        .route(
+            &verified_hls_url("{id}", "{generation}/{segment}"),
+            get(get_hls_segment),
+        )
+        .route(
+            "/api/v1/tracks/{id}/hls/index.m3u8",
+            get(redirect_legacy_hls),
+        )
+        .route(&track_opus_url("{id}"), get(get_opus))
         .route(
             "/api/v1/tracks/{id}/covers/small.webp",
             get(get_cover_small),
@@ -91,10 +108,14 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v1/errors/tracks", get(get_errored_tracks))
         .route("/api/v1/errors/tracks/{id}/requeue", post(requeue_track))
         .fallback(static_asset)
+        .layer(Extension(digests))
         .layer(
             CompressionLayer::new().compress_when(
                 DefaultPredicate::new()
                     .and(NotForContentType::const_new("audio/"))
+                    .and(NotForContentType::const_new(
+                        "application/vnd.apple.mpegurl",
+                    ))
                     // Compression buffers incremental artwork results.
                     .and(NotForContentType::const_new("application/x-ndjson")),
             ),

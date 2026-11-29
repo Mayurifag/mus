@@ -144,17 +144,15 @@ async fn can_write_dir(path: &Path) -> bool {
 /// # Errors
 /// Returns file-open or read errors. This function performs blocking I/O.
 pub fn file_content_hash(path: &Path) -> Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = blake3::Hasher::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(hash.finalize().to_hex().to_string())
+    Ok(hash_audio_bytes(fs::File::open(path)?)?)
+}
+
+pub(crate) fn hash_audio_bytes(reader: impl Read) -> std::io::Result<String> {
+    Ok(blake3::Hasher::new()
+        .update_reader(reader)?
+        .finalize()
+        .to_hex()
+        .to_string())
 }
 
 /// Accepts exactly 64 ASCII hexadecimal characters, including uppercase letters.

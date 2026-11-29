@@ -27,62 +27,76 @@ export function getNextTrackForPreload(state: TrackState): Track | null {
   return tracks[indexes[(indexes.indexOf(current) + 1) % indexes.length]];
 }
 
-export class HlsPreloadService {
-  private fetchFn: typeof fetch;
-  private nextAbort: AbortController | null = null;
-  private nextKey: string | null = null;
+export class StreamPreloadService {
+  private readonly preloads = new Map<string, AbortController>();
 
-  constructor(fetchFn: typeof fetch = globalThis.fetch.bind(globalThis)) {
-    this.fetchFn = fetchFn;
-  }
+  constructor(
+    private readonly supportsOpus: boolean,
+    private readonly fetchFn: typeof fetch = globalThis.fetch.bind(globalThis),
+  ) {}
 
-  update(currentTrack: Track | null, nextTrack: Track | null): void {
+  update(
+    currentTrack: Track | null,
+    nextTrack: Track | null,
+    isPlaying: boolean,
+  ): void {
     const nextKey =
       nextTrack && nextTrack.id !== currentTrack?.id
-        ? this.trackKey(nextTrack)
+        ? this.preloadUrl(nextTrack)
         : null;
-    if (nextKey !== this.nextKey) {
-      this.nextAbort?.abort();
-      this.nextKey = nextKey;
-
-      if (nextTrack && nextKey) {
-        const controller = new AbortController();
-        this.nextAbort = controller;
-        void this.preloadTrack(nextTrack, controller.signal).catch(
-          this.ignoreAbort,
-        );
+    const currentKey = currentTrack && this.preloadUrl(currentTrack);
+    for (const [url, controller] of this.preloads) {
+      if (url !== currentKey && url !== nextKey) {
+        controller.abort();
+        this.preloads.delete(url);
       }
+    }
+    if (isPlaying && nextTrack && nextKey && !this.preloads.has(nextKey)) {
+      const controller = new AbortController();
+      this.preloads.set(nextKey, controller);
+      void this.preloadTrack(nextTrack, controller.signal).catch(
+        this.ignoreAbort,
+      );
     }
   }
 
   destroy(): void {
-    this.nextAbort?.abort();
+    for (const controller of this.preloads.values()) controller.abort();
+    this.preloads.clear();
   }
 
   private async preloadTrack(track: Track, signal: AbortSignal): Promise<void> {
+    if (this.supportsOpus && track.opus_url) {
+      const response = await this.fetchFn(track.opus_url, {
+        method: "HEAD",
+        signal,
+      });
+      if (response.ok) return;
+    }
+
     const playlistResponse = await this.fetchFn(track.hls_url, { signal });
     if (!playlistResponse.ok) return;
 
     const mediaUrls = firstHlsMediaUrls(
-      track.hls_url,
+      playlistResponse.url || track.hls_url,
       await playlistResponse.text(),
     );
 
-    for (const mediaUrl of mediaUrls) {
-      const mediaResponse = await this.fetchFn(mediaUrl, { signal });
-      if (mediaResponse.ok) {
-        await mediaResponse.arrayBuffer();
-      }
-    }
+    await Promise.all(
+      mediaUrls.map(async (mediaUrl) => {
+        const response = await this.fetchFn(mediaUrl, { signal });
+        if (response.ok) await response.arrayBuffer();
+      }),
+    );
   }
 
-  private trackKey(track: Track): string {
-    return `${track.id}:${track.hls_url}`;
+  private preloadUrl(track: Track): string {
+    return (this.supportsOpus && track.opus_url) || track.hls_url;
   }
 
   private ignoreAbort(error: unknown): void {
     if (error instanceof DOMException && error.name === "AbortError") return;
-    console.error("HLS preload failed", error);
+    console.error("Stream preload failed", error);
   }
 }
 

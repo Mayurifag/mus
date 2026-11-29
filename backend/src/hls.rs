@@ -1,110 +1,153 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, path::Path};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use axum::{
     extract::{Path as AxumPath, Request, State},
-    http::{header, HeaderValue},
-    response::{IntoResponse, Response},
+    http::StatusCode,
+    response::{Redirect, Response},
+    Extension,
 };
-use tower::ServiceExt;
-use tower_http::services::ServeFile;
 
-use crate::{db::get_track_path, error::AppError, models::Track, state::AppState};
+use crate::{
+    db::get_track_source,
+    derived::{serve_stream_file, StreamDigests, StreamFile},
+    error::AppError,
+    files::is_hash_id,
+    models::Track,
+    state::AppState,
+};
 
 mod cache;
-use cache::{ensure_hls_cache, hls_cache_dir};
+use cache::{
+    current_generation_name, ensure_hls_cache, hls_cache_dir, is_generation, INVALID_GENERATION,
+};
+
+const HLS_VERSION: &str = "v2";
+
+pub(crate) fn verified_hls_url(id: &str, file: &str) -> String {
+    format!("/api/v1/tracks/{id}/hls/{HLS_VERSION}/{file}")
+}
 
 pub fn track_hls_url(track: &Track) -> String {
-    format!("/api/v1/tracks/{}/hls/index.m3u8", track.id)
+    verified_hls_url(&track.id, "index.m3u8")
+}
+
+pub(crate) async fn redirect_legacy_hls(
+    AxumPath(id): AxumPath<String>,
+) -> Result<Redirect, AppError> {
+    if !is_hash_id(&id) {
+        return Err(AppError::not_found("Track not found"));
+    }
+    Ok(Redirect::temporary(&verified_hls_url(&id, "index.m3u8")))
 }
 
 pub async fn get_hls_playlist(
     State(state): State<AppState>,
+    Extension(digests): Extension<StreamDigests>,
     AxumPath(id): AxumPath<String>,
     request: Request,
 ) -> Result<Response, AppError> {
-    let source = get_track_path(&state, &id)
+    let _guard = state.mutation_lock(format!("track:{id}")).await;
+    let source = get_track_source(&state, &id)
         .await?
         .ok_or_else(|| AppError::not_found("Track not found"))?;
-    if !tokio::fs::metadata(&source)
-        .await
-        .is_ok_and(|meta| meta.is_file())
-    {
-        return Err(AppError::not_found("Audio file not found"));
-    }
-    let playlist = ensure_hls_cache(&state, &id, &source)
-        .await?
-        .join("index.m3u8");
-    if !tokio::fs::metadata(&playlist)
-        .await
-        .is_ok_and(|meta| meta.is_file())
-    {
-        return Err(AppError::not_found("HLS playlist not found"));
-    }
-    Ok(serve_hls_file(
-        playlist,
+    let dir = ensure_hls_cache(&state, &id, source, digests.clone()).await?;
+    let playlist = dir.join("index.m3u8");
+    serve_stream_file(
         request,
         "application/vnd.apple.mpegurl",
-        "no-cache",
+        "private, no-cache",
+        move || digests.open(&playlist, None),
     )
-    .await)
+    .await
 }
 
-pub async fn get_hls_segment(
+pub(crate) async fn get_hls_segment(
     State(state): State<AppState>,
-    AxumPath((id, segment)): AxumPath<(String, String)>,
+    Extension(digests): Extension<StreamDigests>,
+    AxumPath((id, generation, segment)): AxumPath<(String, String, String)>,
     request: Request,
 ) -> Result<Response, AppError> {
-    if segment != "init.mp4" && !is_hls_segment(&segment) {
-        return Err(AppError::not_found("HLS segment not found"));
+    if !is_generation(&generation) {
+        return Err(AppError::not_found("HLS generation not found"));
     }
-    let source = get_track_path(&state, &id)
+    let (size, hash, _) =
+        pinned_media(&segment).ok_or_else(|| AppError::not_found("HLS segment not found"))?;
+    let hash = hash.to_owned();
+    let source = get_track_source(&state, &id)
         .await?
         .ok_or_else(|| AppError::not_found("Track not found"))?;
-    let file_path = hls_cache_dir(&state, &id).join(segment);
-    let file_path = tokio::task::spawn_blocking(move || {
-        require_file(&source, "Audio file not found")?;
-        require_file(&file_path, "HLS segment not found")?;
-        Ok::<_, AppError>(file_path)
-    })
-    .await
-    .context("HLS file lookup failed")??;
-    Ok(serve_hls_file(
-        file_path,
+    let root = hls_cache_dir(&state, &id);
+    serve_stream_file(
         request,
         "audio/mp4",
-        "public, max-age=31536000, immutable",
+        "private, max-age=31536000, immutable",
+        move || {
+            digests.verify_source(&source, &id)?;
+            let error =
+                match open_hls_media(&digests, &root.join(&generation), &segment, size, &hash) {
+                    Err(error) if error.status == StatusCode::NOT_FOUND => error,
+                    result => return result,
+                };
+            let mut observed_generation = current_generation_name(&root)?;
+            loop {
+                let entries = match fs::read_dir(&root) {
+                    Err(missing) if missing.kind() == io::ErrorKind::NotFound => return Err(error),
+                    entries => entries?,
+                };
+                for entry in entries {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name != generation && is_generation(name))
+                        && path.is_dir()
+                    {
+                        match open_hls_media(&digests, &path, &segment, size, &hash) {
+                            Err(error) if error.status == StatusCode::NOT_FOUND => continue,
+                            result => return result,
+                        }
+                    }
+                }
+                let current = current_generation_name(&root)?;
+                if current == observed_generation {
+                    return Err(error);
+                }
+                observed_generation = current;
+            }
+        },
     )
-    .await)
+    .await
 }
 
-fn require_file(path: &Path, detail: &str) -> Result<(), AppError> {
-    if fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
-        Ok(())
-    } else {
-        Err(AppError::not_found(detail))
+fn open_hls_media(
+    digests: &StreamDigests,
+    dir: &Path,
+    segment: &str,
+    size: u64,
+    hash: &str,
+) -> Result<StreamFile, AppError> {
+    let stream = digests.open(&dir.join(segment), Some(size))?;
+    if stream.hash != hash {
+        if let Err(error) = fs::File::create(dir.join(INVALID_GENERATION))
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(anyhow::Error::new(error)
+                .context("Cannot mark damaged HLS generation")
+                .into());
+        }
+        return Err(AppError::not_found("HLS segment not found"));
     }
+    Ok(stream)
 }
 
-async fn serve_hls_file(
-    file_path: PathBuf,
-    request: Request,
-    content_type: &'static str,
-    cache_control: &'static str,
-) -> Response {
-    let Ok(response) = ServeFile::new(file_path).oneshot(request).await;
-    let mut response = response.into_response();
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(cache_control),
-    );
-    response
+fn pinned_media(uri: &str) -> Option<(u64, &str, &str)> {
+    let (size, media) = uri.split_once('-')?;
+    let (hash, file) = media.split_once('-')?;
+    let size = size.parse::<u64>().ok()?;
+    (size != 0 && is_hash_id(hash) && (file == "init.mp4" || is_hls_segment(file)))
+        .then_some((size, hash, file))
 }
 
 fn is_hls_segment(value: &str) -> bool {
@@ -116,3 +159,6 @@ fn is_hls_segment(value: &str) -> bool {
     };
     !number.is_empty() && number.len() <= 16 && number.bytes().all(|byte| byte.is_ascii_digit())
 }
+
+#[cfg(all(test, unix))]
+mod tests;

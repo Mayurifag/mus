@@ -5,6 +5,7 @@ import type { Track } from "$lib/types";
 import { trackStore } from "$lib/stores/trackStore";
 
 const HLS_URL = "https://music.example/api/v1/tracks/1/hls/index.m3u8";
+const OPUS_URL = "https://music.example/api/v1/tracks/1/opus-96k-v1.opus";
 const mockHls = vi.hoisted(() => ({
   isSupported: vi.fn(),
   instances: [] as Array<{
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("hls.js/light", () => {
   class MockHls {
     static Events = { ERROR: "hlsError" };
+    static ErrorDetails = { FRAG_LOAD_ERROR: "fragLoadError" };
     static isSupported = mockHls.isSupported;
     loadSource = vi.fn();
     attachMedia = vi.fn();
@@ -64,6 +66,7 @@ describe("AudioService", () => {
     cover_small_url: "/api/v1/tracks/1/covers/small.webp",
     cover_original_url: "/api/v1/tracks/1/covers/original.webp",
     hls_url: HLS_URL,
+    opus_url: OPUS_URL,
     updated_at: 1640995200,
   };
 
@@ -94,16 +97,21 @@ describe("AudioService", () => {
       removeEventListener: vi.fn(events.removeEventListener.bind(events)),
       dispatchEvent: events.dispatchEvent.bind(events),
       play: vi.fn(() => {
+        Object.defineProperty(mockAudio, "paused", { value: false });
         events.dispatchEvent(new Event("play"));
         return Promise.resolve();
       }),
-      pause: vi.fn(() => events.dispatchEvent(new Event("pause"))),
+      pause: vi.fn(() => {
+        Object.defineProperty(mockAudio, "paused", { value: true });
+        events.dispatchEvent(new Event("pause"));
+      }),
       load: vi.fn(),
       removeAttribute: vi.fn(() => {
         mockAudio.src = "";
       }),
       canPlayType: vi.fn().mockReturnValue(""),
       src: "",
+      paused: true,
       currentTime: 0,
       duration: 180,
       volume: 1,
@@ -184,7 +192,9 @@ describe("AudioService", () => {
   });
 
   it("uses native HLS without loading hls.js even when MSE is available", async () => {
-    vi.mocked(mockAudio.canPlayType).mockReturnValue("maybe");
+    vi.mocked(mockAudio.canPlayType).mockImplementation((type) =>
+      type === "application/vnd.apple.mpegurl" ? "maybe" : "",
+    );
 
     audioService.updateAudioSource(mockTrack, true);
 
@@ -194,6 +204,189 @@ describe("AudioService", () => {
     await vi.dynamicImportSettled();
     expect(mockHls.isSupported).not.toHaveBeenCalled();
     expect(mockHls.instances).toHaveLength(0);
+  });
+
+  it("reloads HLS at the interrupted position once after a segment returns 404", async () => {
+    audioService.updateAudioSource(mockTrack, true);
+    await vi.dynamicImportSettled();
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    audioService.setTime(45);
+    const original = mockHls.instances[0];
+    const missingSegment = {
+      fatal: false,
+      details: "fragLoadError",
+      response: { code: 404 },
+    };
+    original.on.mock.calls[0][1]("hlsError", missingSegment);
+    await vi.dynamicImportSettled();
+
+    expect(original.destroy).toHaveBeenCalledOnce();
+    expect(mockHls.instances).toHaveLength(2);
+    expect(mockHls.instances[1].loadSource).toHaveBeenCalledWith(HLS_URL);
+    mockAudio.currentTime = 0;
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    expect(mockAudio.currentTime).toBe(45);
+    expect(audioService.isPlaying).toBe(true);
+
+    mockHls.instances[1].on.mock.calls[0][1]("hlsError", missingSegment);
+    await vi.dynamicImportSettled();
+    expect(mockHls.instances).toHaveLength(2);
+    expect(audioService.isPlaying).toBe(false);
+  });
+
+  it("starts a new HLS player on manual retry after a fatal error", async () => {
+    audioService.updateAudioSource(mockTrack, true);
+    await vi.dynamicImportSettled();
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    mockAudio.currentTime = 17;
+    mockHls.instances[0].on.mock.calls[0][1]("hlsError", {
+      fatal: true,
+      details: "manifestLoadError",
+    });
+    expect(audioService.isPlaying).toBe(false);
+    audioService.play();
+    await vi.dynamicImportSettled();
+    expect(mockHls.instances).toHaveLength(2);
+    mockAudio.currentTime = 0;
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    expect(mockAudio.currentTime).toBe(17);
+  });
+
+  it("reloads native HLS after a failure once playback has started", () => {
+    vi.mocked(mockAudio.canPlayType).mockImplementation((type) =>
+      type === "application/vnd.apple.mpegurl" ? "maybe" : "",
+    );
+    audioService.updateAudioSource(mockTrack, true);
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    mockAudio.currentTime = 6;
+    Object.defineProperty(mockAudio, "error", {
+      value: { code: 2 },
+    });
+
+    mockAudio.dispatchEvent(new Event("error"));
+    expect(mockAudio.play).toHaveBeenCalledTimes(2);
+    mockAudio.currentTime = 0;
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    expect(mockAudio.currentTime).toBe(6);
+    expect(audioService.isPlaying).toBe(true);
+
+    mockAudio.dispatchEvent(new Event("error"));
+    expect(mockAudio.play).toHaveBeenCalledTimes(2);
+    expect(audioService.isPlaying).toBe(false);
+    expect(mockAudio.src).toBe("");
+
+    audioService.play();
+    expect(mockAudio.src).toBe(HLS_URL);
+    mockAudio.currentTime = 0;
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    expect(mockAudio.currentTime).toBe(6);
+  });
+
+  it("reloads native HLS before metadata without losing the requested position", async () => {
+    vi.mocked(mockAudio.canPlayType).mockImplementation((type) =>
+      type === "application/vnd.apple.mpegurl" ? "maybe" : "",
+    );
+    const startup = Promise.withResolvers<void>();
+    const play = vi.mocked(mockAudio.play).getMockImplementation()!;
+    vi.mocked(mockAudio.play).mockImplementationOnce(() => {
+      void play();
+      return startup.promise;
+    });
+    audioService.updateAudioSource(mockTrack, true, 45);
+    Object.defineProperty(mockAudio, "error", {
+      value: { code: 4, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 },
+    });
+
+    mockAudio.dispatchEvent(new Event("error"));
+    expect(mockAudio.src).toBe(HLS_URL);
+    expect(mockAudio.play).toHaveBeenCalledTimes(2);
+    startup.reject(new DOMException("Init file missing", "NotSupportedError"));
+    await Promise.resolve();
+    expect(audioService.isPlaying).toBe(true);
+
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    expect(mockAudio.currentTime).toBe(45);
+  });
+
+  it("prefers native Opus to HLS without loading until playback starts", async () => {
+    vi.mocked(mockAudio.canPlayType).mockReturnValue("probably");
+    audioService.updateAudioSource(mockTrack, false);
+    expect(mockAudio.src).toBe("");
+
+    audioService.play();
+    expect(mockAudio.src).toBe(OPUS_URL);
+    expect(mockAudio.load).toHaveBeenCalledOnce();
+    expect(mockAudio.play).toHaveBeenCalledOnce();
+    await vi.dynamicImportSettled();
+    expect(mockHls.instances).toHaveLength(0);
+  });
+
+  it("resumes the same position over HLS if native Opus fails", () => {
+    vi.mocked(mockAudio.canPlayType).mockReturnValue("probably");
+    audioService.updateAudioSource(mockTrack, true);
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    mockAudio.currentTime = 45;
+
+    Object.defineProperty(mockAudio, "paused", { value: true });
+    mockAudio.dispatchEvent(new Event("error"));
+    expect(mockAudio.src).toBe(HLS_URL);
+    expect(mockAudio.play).toHaveBeenCalledTimes(2);
+    mockAudio.dispatchEvent(new Event("pause"));
+    expect(audioService.isPlaying).toBe(true);
+    mockAudio.currentTime = 0;
+    mockAudio.dispatchEvent(new Event("loadedmetadata"));
+    expect(mockAudio.currentTime).toBe(45);
+  });
+
+  it("retries over HLS if Opus play rejects before the media error event", async () => {
+    vi.mocked(mockAudio.canPlayType).mockReturnValue("probably");
+    vi.mocked(mockAudio.play).mockRejectedValueOnce(
+      new DOMException("Opus failed", "NotSupportedError"),
+    );
+    audioService.updateAudioSource(mockTrack, true);
+    await Promise.resolve();
+
+    expect(mockAudio.src).toBe(HLS_URL);
+    expect(mockAudio.play).toHaveBeenCalledTimes(2);
+    expect(audioService.isPlaying).toBe(true);
+  });
+
+  it("stops playback if Opus fails and HLS is unavailable", () => {
+    vi.stubGlobal("MediaSource", undefined);
+    vi.mocked(mockAudio.canPlayType).mockImplementation((type) =>
+      type.startsWith("audio/ogg") ? "probably" : "",
+    );
+    audioService.updateAudioSource(mockTrack, true);
+    mockAudio.dispatchEvent(new Event("error"));
+    expect(audioService.isPlaying).toBe(false);
+  });
+
+  it("does not resume on HLS if the user already paused the failing Opus stream", () => {
+    vi.mocked(mockAudio.canPlayType).mockReturnValue("probably");
+    audioService.updateAudioSource(mockTrack, true);
+    vi.mocked(mockAudio.pause).mockImplementationOnce(() => {
+      Object.defineProperty(mockAudio, "paused", { value: true });
+    });
+
+    audioService.pause();
+    mockAudio.dispatchEvent(new Event("error"));
+
+    expect(mockAudio.src).toBe(HLS_URL);
+    expect(mockAudio.play).toHaveBeenCalledOnce();
+  });
+
+  it("does not retain playback intent after play succeeds and the browser pauses", async () => {
+    vi.mocked(mockAudio.canPlayType).mockReturnValue("probably");
+    audioService.updateAudioSource(mockTrack, true);
+    await Promise.resolve();
+    Object.defineProperty(mockAudio, "paused", { value: true });
+    mockAudio.dispatchEvent(new Event("pause"));
+    expect(audioService.isPlaying).toBe(false);
+
+    mockAudio.dispatchEvent(new Event("error"));
+
+    expect(mockAudio.src).toBe(HLS_URL);
+    expect(mockAudio.play).toHaveBeenCalledOnce();
   });
 
   it("discards a pending HLS attachment when switching tracks", async () => {
@@ -251,12 +444,15 @@ describe("AudioService", () => {
     expect(mockAudio.load).toHaveBeenCalledOnce();
   });
 
-  it.each(["MediaSource", "native"])(
+  it.each(["MediaSource", "native HLS", "native Opus"])(
     "clears an active %s source when the selection becomes null",
     async (mode) => {
       mockHls.isSupported.mockReturnValue(mode === "MediaSource");
-      vi.mocked(mockAudio.canPlayType).mockReturnValue(
-        mode === "native" ? "maybe" : "",
+      vi.mocked(mockAudio.canPlayType).mockImplementation((type) =>
+        (type.startsWith("audio/ogg") && mode === "native Opus") ||
+        (type === "application/vnd.apple.mpegurl" && mode === "native HLS")
+          ? "maybe"
+          : "",
       );
       audioService.initializeState(0.7, true, true);
       audioService.updateAudioSource(mockTrack, true, 32);
@@ -276,8 +472,10 @@ describe("AudioService", () => {
       audioService.updateAudioSource(null, false);
 
       expect(mockAudio.pause).toHaveBeenCalledOnce();
-      if (mode === "MediaSource")
+      if (mode === "MediaSource") {
         expect(mockHls.instances[0].destroy).toHaveBeenCalledOnce();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:track");
+      }
       expect(mockAudio.src).toBe("");
       expect(audioService.isPlaying).toBe(false);
       expect(audioService.currentTime).toBe(0);
@@ -299,7 +497,8 @@ describe("AudioService", () => {
       audioService.play();
       await vi.dynamicImportSettled();
       if (mode === "MediaSource") expect(mockHls.instances).toHaveLength(2);
-      else expect(mockAudio.src).toBe(HLS_URL);
+      else
+        expect(mockAudio.src).toBe(mode === "native Opus" ? OPUS_URL : HLS_URL);
     },
   );
 
@@ -456,20 +655,27 @@ describe("AudioService", () => {
     );
   });
 
-  it("should not call trackStore.nextTrack when track ends with repeat", () => {
-    audioService.updateAudioSource(mockTrack, false);
+  it("repeats the current track without interrupting a newer selection", async () => {
+    vi.mocked(mockAudio.canPlayType).mockReturnValue("probably");
+    audioService.updateAudioSource(mockTrack, true);
     audioService.setRepeat(true);
+    mockAudio.currentTime = 180;
+    const replay = Promise.withResolvers<void>();
+    vi.mocked(mockAudio.play).mockReturnValueOnce(replay.promise);
 
-    const addEventListenerMock =
-      mockAudio.addEventListener as unknown as ReturnType<typeof vi.fn>;
-    const endedHandler = addEventListenerMock.mock.calls.find(
-      (call: unknown[]) => call[0] === "ended",
-    )?.[1] as () => void;
-
-    endedHandler();
+    mockAudio.dispatchEvent(new Event("ended"));
 
     expect(trackStore.nextTrack).not.toHaveBeenCalled();
-    expect(mockAudio.play).toHaveBeenCalled();
+    expect(mockAudio.currentTime).toBe(0);
+    expect(mockAudio.play).toHaveBeenCalledTimes(2);
+    audioService.updateAudioSource(
+      { ...mockTrack, id: "2", opus_url: "/second.opus" },
+      true,
+    );
+    replay.reject(new DOMException("Source changed", "AbortError"));
+    await Promise.resolve();
+
+    expect(audioService.isPlaying).toBe(true);
   });
 
   it("should set document.title when updateAudioSource is called with new track", () => {

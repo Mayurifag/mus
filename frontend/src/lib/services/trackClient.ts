@@ -20,6 +20,9 @@ export function createTrackWithUrls(
     cover_small_url: createCoverUrl(track.cover_small_url),
     cover_original_url: createCoverUrl(track.cover_original_url),
     hls_url: `${PUBLIC_API_HOST}${track.hls_url}`,
+    opus_url: track.opus_url
+      ? `${PUBLIC_API_HOST}${track.opus_url}`
+      : undefined,
   };
 }
 

@@ -115,16 +115,23 @@ beforeEach(() => {
       close() {}
     },
   );
+  const playing = new WeakSet<HTMLMediaElement>();
+  vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockImplementation(
+    function (this: HTMLMediaElement) {
+      return !playing.has(this);
+    },
+  );
   vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
     this: HTMLMediaElement,
   ) {
+    playing.add(this);
     this.dispatchEvent(new Event("play"));
-    this.dispatchEvent(new Event("playing"));
     return Promise.resolve();
   });
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (
     this: HTMLMediaElement,
   ) {
+    playing.delete(this);
     this.dispatchEvent(new Event("pause"));
   });
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
@@ -141,6 +148,39 @@ afterEach(() => {
 });
 
 describe("selection cleanup through the layout", () => {
+  it("warms the next stream only after playback starts", async () => {
+    const next = {
+      ...track,
+      id: "next",
+      opus_url: "/api/v1/tracks/next/opus-96k-v1.opus",
+    };
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue(
+      "probably",
+    );
+    const children = createRawSnippet(() => ({ render: () => "<div></div>" }));
+    const { unmount } = render(Layout, { props: { children } });
+    try {
+      await waitFor(() => expect(get(audioServiceStore)?.currentTime).toBe(32));
+      const service = get(audioServiceStore)!;
+      trackStore.addTrack(next);
+      await tick();
+      expect(fetch).not.toHaveBeenCalledWith(next.opus_url, expect.anything());
+
+      service.play();
+      await tick();
+      expect(fetch).not.toHaveBeenCalledWith(next.opus_url, expect.anything());
+      document.querySelector("audio")!.dispatchEvent(new Event("playing"));
+      await waitFor(() =>
+        expect(fetch).toHaveBeenCalledWith(next.opus_url, {
+          method: "HEAD",
+          signal: expect.any(AbortSignal),
+        }),
+      );
+    } finally {
+      unmount();
+    }
+  });
+
   it("initializes the fallback selection when the saved track no longer exists", async () => {
     savedTrackId = "missing";
     const children = createRawSnippet(() => ({ render: () => "<div></div>" }));

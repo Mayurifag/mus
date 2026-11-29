@@ -159,17 +159,29 @@ pub async fn get_track(state: &AppState, id: &str) -> Result<Option<Track>> {
     .await
 }
 
-pub(crate) async fn get_track_path(state: &AppState, id: &str) -> Result<Option<PathBuf>> {
+#[derive(Clone)]
+pub(crate) struct TrackSource {
+    pub(crate) path: PathBuf,
+    pub(crate) inode: Option<i64>,
+    pub(crate) file_signature: Option<String>,
+}
+
+pub(crate) async fn get_track_source(state: &AppState, id: &str) -> Result<Option<TrackSource>> {
     if !is_hash_id(id) {
         return Ok(None);
     }
     let id = id.to_owned();
     run(state, move |conn| {
         Ok(conn
-            .prepare_cached("SELECT file_path FROM track WHERE id = ?1")?
-            .query_row([id], |row| row.get::<_, String>(0))
-            .optional()?
-            .map(PathBuf::from))
+            .prepare_cached("SELECT file_path, inode, file_signature FROM track WHERE id = ?1")?
+            .query_row([id], |row| {
+                Ok(TrackSource {
+                    path: PathBuf::from(row.get::<_, String>(0)?),
+                    inode: row.get(1)?,
+                    file_signature: row.get(2)?,
+                })
+            })
+            .optional()?)
     })
     .await
 }

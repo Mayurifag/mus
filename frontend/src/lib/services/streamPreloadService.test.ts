@@ -4,8 +4,8 @@ import type { TrackState } from "$lib/stores/trackStore";
 import {
   firstHlsMediaUrls,
   getNextTrackForPreload,
-  HlsPreloadService,
-} from "./hlsPreloadService";
+  StreamPreloadService,
+} from "./streamPreloadService";
 
 function track(id: string, artist = "Artist"): Track {
   return {
@@ -19,50 +19,97 @@ function track(id: string, artist = "Artist"): Track {
     cover_small_url: null,
     cover_original_url: null,
     hls_url: `https://music.example/api/v1/tracks/${id}/hls/index.m3u8`,
+    opus_url: `https://music.example/api/v1/tracks/${id}/opus-96k-v1.opus`,
   };
 }
 
-describe("hlsPreloadService", () => {
-  it("prefetches the next track playlist and first fMP4 media files", async () => {
-    const fetchFn = vi.fn(async (url: string | URL | Request) =>
-      String(url).endsWith("index.m3u8")
-        ? new Response(
-            '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6,\nsegment-00000.m4s\n',
-            { status: 200 },
-          )
-        : new Response(new Uint8Array(3), { status: 200 }),
-    );
-    vi.stubGlobal("fetch", fetchFn);
-    const service = new HlsPreloadService();
-    const current = track("1");
+describe("streamPreloadService", () => {
+  it("warms only the next Opus stream without downloading its body", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response(null));
+    const service = new StreamPreloadService(true, fetchFn);
     const next = track("2");
 
     try {
-      service.update(current, next);
+      service.update(track("1"), next, true);
+      await vi.waitFor(() => {
+        expect(fetchFn).toHaveBeenCalledExactlyOnceWith(next.opus_url, {
+          method: "HEAD",
+          signal: expect.any(AbortSignal),
+        });
+      });
+    } finally {
+      service.destroy();
+    }
+  });
+
+  it("prefetches both fMP4 media files from the redirected playlist in parallel", async () => {
+    const next = track("2");
+    const playlistUrl = next.hls_url.replace("/hls/", "/hls/v2/");
+    const generation = "gen-abcdefghijklmnopqrstuv";
+    const init = Promise.withResolvers<Response>();
+    const fetchFn = vi.fn(async (url: string | URL | Request) =>
+      String(url).endsWith("index.m3u8")
+        ? Object.defineProperty(
+            new Response(
+              `#EXTM3U\n#EXT-X-MAP:URI="${generation}/765-init.mp4"\n#EXTINF:6,\n${generation}/121223-segment-00000.m4s\n`,
+            ),
+            "url",
+            { value: playlistUrl },
+          )
+        : String(url).endsWith("init.mp4")
+          ? init.promise
+          : new Response(new Uint8Array(3)),
+    );
+    vi.stubGlobal("fetch", fetchFn);
+    const service = new StreamPreloadService(false);
+    const current = track("1");
+
+    try {
+      service.update(current, next, true);
       await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(3));
       expect(
         fetchFn.mock.contexts.every((context) => context === globalThis),
       ).toBe(true);
       expect(fetchFn.mock.calls.map(([url]) => String(url))).toEqual([
         "https://music.example/api/v1/tracks/2/hls/index.m3u8",
-        "https://music.example/api/v1/tracks/2/hls/init.mp4",
-        "https://music.example/api/v1/tracks/2/hls/segment-00000.m4s",
+        `https://music.example/api/v1/tracks/2/hls/v2/${generation}/765-init.mp4`,
+        `https://music.example/api/v1/tracks/2/hls/v2/${generation}/121223-segment-00000.m4s`,
       ]);
     } finally {
       service.destroy();
+      init.resolve(new Response(new Uint8Array(3)));
       vi.unstubAllGlobals();
     }
   });
 
   it("does not preload the current track as its own next track", async () => {
     const fetchFn = vi.fn(async () => new Response("", { status: 200 }));
-    const service = new HlsPreloadService(fetchFn as unknown as typeof fetch);
+    const service = new StreamPreloadService(false, fetchFn);
     const current = track("1");
 
-    service.update(current, current);
+    service.update(current, current, true);
 
     expect(fetchFn).not.toHaveBeenCalled();
     service.destroy();
+  });
+
+  it("keeps the preload for a promoted track and cancels it when skipped", () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response(null));
+    const service = new StreamPreloadService(true, fetchFn);
+    const [a, b, c] = ["1", "2", "3"].map((id) => track(id));
+    try {
+      service.update(a, b, true);
+      const signal = fetchFn.mock.calls[0][1]?.signal;
+      service.update(a, b, false);
+      expect(signal?.aborted).toBe(false);
+      service.update(b, c, true);
+      expect(signal?.aborted).toBe(false);
+      service.update(a, c, true);
+      expect(signal?.aborted).toBe(true);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    } finally {
+      service.destroy();
+    }
   });
 
   it("resolves relative segment URLs from the playlist URL", () => {

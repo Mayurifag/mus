@@ -75,7 +75,7 @@ test.describe("Authenticated User Flows", () => {
         is_muted: false,
         is_playing: true,
         is_shuffle: false,
-        is_repeat: false,
+        is_repeat: true,
       },
     });
     expect(saved.ok()).toBe(true);
@@ -137,6 +137,11 @@ test.describe("Authenticated User Flows", () => {
         page.evaluate(() => document.querySelector("audio")!.currentTime),
       )
       .toBeGreaterThan(0);
+    await expect(page.locator("audio")).toHaveAttribute(
+      "src",
+      /\/opus-96k-v1\.opus$/,
+    );
+    expect(hlsModuleRequests).toHaveLength(0);
     await expect(lunaTrack).toHaveClass(/bg-secondary/);
     await expect(midnightEchoesTrack).not.toHaveClass(/bg-secondary/);
 
@@ -183,17 +188,62 @@ test.describe("Authenticated User Flows", () => {
       expect(cover.headers()["content-type"]).toBe("image/webp");
     }
 
-    await lunaTrack.click();
     await expect(page.locator(".fixed.bottom-0")).toContainText(
       "Luna Solaris - Cosmic Wanderer",
     );
+    await expect(page.locator("audio")).toHaveJSProperty("paused", false);
 
-    await page.getByRole("button", { name: "Next Track" }).click();
+    const unavailableOpus = `**/tracks/${trackId}/*.opus`;
+    const missingInit = `**/tracks/${trackId}/hls/v2/*/*-init.mp4`;
+    let playlistRequests = 0;
+    page.on("request", (request) => {
+      if (
+        new URL(request.url()).pathname ===
+        `/api/v1/tracks/${trackId}/hls/v2/index.m3u8`
+      ) {
+        playlistRequests++;
+      }
+    });
+    await page.route(unavailableOpus, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ status: 503 })
+        : route.continue(),
+    );
+    await page.route(missingInit, (route) => route.fulfill({ status: 404 }), {
+      times: 1,
+    });
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(".opus") && response.status() === 503,
+      ),
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith("-init.mp4") && response.status() === 404,
+      ),
+      page.getByRole("button", { name: "Next Track" }).click(),
+    ]);
 
     await expect(page.locator(".fixed.bottom-0")).toContainText(
       "The Midnight Echoes - Digital Dreams",
     );
-    await expect(page.locator("audio")).toHaveJSProperty("paused", false);
+    const audio = page.locator("audio");
+    await expect(audio).toHaveAttribute(
+      "src",
+      /^blob:|\/hls\/v2\/index\.m3u8$/,
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.querySelector("audio")!.currentTime),
+      )
+      .toBeGreaterThan(0);
+    await page.unroute(unavailableOpus);
+    if ((await audio.getAttribute("src"))?.startsWith("blob:")) {
+      expect(hlsModuleRequests).toHaveLength(1);
+      expect(playlistRequests).toBe(2);
+    } else {
+      expect(hlsModuleRequests).toHaveLength(0);
+    }
     await expect(midnightEchoesTrack).toHaveClass(/bg-secondary/);
     await expect(lunaTrack).not.toHaveClass(/bg-secondary/);
 

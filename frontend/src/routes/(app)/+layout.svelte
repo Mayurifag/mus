@@ -16,8 +16,8 @@
   import { AudioService } from "$lib/services/AudioService";
   import {
     getNextTrackForPreload,
-    HlsPreloadService,
-  } from "$lib/services/hlsPreloadService";
+    StreamPreloadService,
+  } from "$lib/services/streamPreloadService";
   import {
     restorePlayerState,
     savePlayerState,
@@ -37,7 +37,7 @@
 
   let audio: HTMLAudioElement;
   let audioService = $state<AudioService | undefined>(undefined);
-  let hlsPreloader = $state<HlsPreloadService | undefined>(undefined);
+  let streamPreloader = $state<StreamPreloadService | undefined>(undefined);
   let eventSource = $state<EventSource | null>(null);
   let sheetOpen = $state(false);
   let isPlaying = $state(false);
@@ -47,7 +47,7 @@
   function initializeAudioService() {
     if (audio) {
       audioService = new AudioService(audio);
-      hlsPreloader = new HlsPreloadService();
+      streamPreloader = new StreamPreloadService(audioService.supportsOpus);
       audioServiceStore.set(audioService);
     }
   }
@@ -106,7 +106,7 @@
       audioServiceStore.set(undefined);
     }
 
-    hlsPreloader?.destroy();
+    streamPreloader?.destroy();
 
     // Remove event listeners - only in browser
     if (browser && document) {
@@ -164,11 +164,18 @@
     }
   });
 
-  $effect(() => {
-    updateEffectStats("Layout_StreamPreloadHandler");
-    hlsPreloader?.update(
+  function updateStreamPreload(canStart: boolean) {
+    streamPreloader?.update(
       $trackStore.currentTrack,
       getNextTrackForPreload($trackStore),
+      canStart,
+    );
+  }
+
+  $effect(() => {
+    updateEffectStats("Layout_StreamPreloadHandler");
+    updateStreamPreload(
+      isPlaying && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
     );
   });
 
@@ -256,6 +263,11 @@
   <!-- Fixed Player Footer -->
   <PlayerFooter audioService={$audioServiceStore} />
 
-  <audio bind:this={audio} preload="none" id="mus-audio-element" class="hidden"
+  <audio
+    bind:this={audio}
+    onplaying={() => updateStreamPreload(!audio.paused)}
+    preload="none"
+    id="mus-audio-element"
+    class="hidden"
   ></audio>
 </Sheet.Root>
