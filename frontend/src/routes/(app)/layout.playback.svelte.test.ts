@@ -172,7 +172,7 @@ describe("selection cleanup through the layout", () => {
       document.querySelector("audio")!.dispatchEvent(new Event("playing"));
       await waitFor(() =>
         expect(fetch).toHaveBeenCalledWith(next.opus_url, {
-          method: "HEAD",
+          headers: { Range: "bytes=0-98303" },
           signal: expect.any(AbortSignal),
         }),
       );

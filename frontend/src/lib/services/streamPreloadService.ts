@@ -3,6 +3,8 @@ import type { TrackState } from "$lib/stores/trackStore";
 import { selectedTrackIndexes } from "$lib/stores/filteredTrackNavigation";
 import { trackIndex } from "$lib/stores/trackNavigation";
 
+const OPUS_PRELOAD_BYTES = 96 * 1024;
+
 export function getNextTrackForPreload(state: TrackState): Track | null {
   if (state.tracks.length === 0 || state.currentTrackId === null) {
     return null;
@@ -68,9 +70,16 @@ export class StreamPreloadService {
   private async preloadTrack(track: Track, signal: AbortSignal): Promise<void> {
     if (this.supportsOpus && track.opus_url) {
       const response = await this.fetchFn(track.opus_url, {
-        method: "HEAD",
+        headers: {
+          Range: `bytes=0-${OPUS_PRELOAD_BYTES - 1}`,
+        },
         signal,
       });
+      if (response.status === 206) {
+        await response.arrayBuffer();
+        return;
+      }
+      await response.body?.cancel();
       if (response.ok) return;
     }
 

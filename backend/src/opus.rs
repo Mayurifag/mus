@@ -46,10 +46,15 @@ pub(crate) async fn get_opus(
         encode_opus(&state, verified, dir, &path).await?;
     }
 
-    serve_stream_file(request, "audio/ogg", "private, no-cache", move || {
-        digests.verify_source(&source, &id)?;
-        digests.open(&path, None)
-    })
+    serve_stream_file(
+        request,
+        "audio/ogg",
+        "private, max-age=31536000, immutable",
+        move || {
+            digests.verify_source(&source, &id)?;
+            digests.open(&path, None)
+        },
+    )
     .await
 }
 

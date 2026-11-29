@@ -24,8 +24,9 @@ function track(id: string, artist = "Artist"): Track {
 }
 
 describe("streamPreloadService", () => {
-  it("warms only the next Opus stream without downloading its body", async () => {
-    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response(null));
+  it("preloads the first 96 KiB of the next Opus stream", async () => {
+    const response = new Response(new Uint8Array(96 * 1024), { status: 206 });
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(response);
     const service = new StreamPreloadService(true, fetchFn);
     const next = track("2");
 
@@ -33,10 +34,29 @@ describe("streamPreloadService", () => {
       service.update(track("1"), next, true);
       await vi.waitFor(() => {
         expect(fetchFn).toHaveBeenCalledExactlyOnceWith(next.opus_url, {
-          method: "HEAD",
+          headers: { Range: "bytes=0-98303" },
           signal: expect.any(AbortSignal),
         });
+        expect(response.bodyUsed).toBe(true);
       });
+    } finally {
+      service.destroy();
+    }
+  });
+
+  it("cancels an unbounded Opus response when the server ignores Range", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue({
+      status: 200,
+      ok: true,
+      body: { cancel },
+    } as unknown as Response);
+    const service = new StreamPreloadService(true, fetchFn);
+
+    try {
+      service.update(track("1"), track("2"), true);
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+      expect(fetchFn).toHaveBeenCalledOnce();
     } finally {
       service.destroy();
     }

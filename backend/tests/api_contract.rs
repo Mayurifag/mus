@@ -1862,7 +1862,10 @@ async fn opus_preload_warms_a_seekable_stream_without_a_body() {
         .unwrap();
     assert_eq!(head.status(), StatusCode::OK);
     assert_eq!(head.headers()[header::CONTENT_TYPE], "audio/ogg");
-    assert_eq!(head.headers()[header::CACHE_CONTROL], "private, no-cache");
+    assert_eq!(
+        head.headers()[header::CACHE_CONTROL],
+        "private, max-age=31536000, immutable"
+    );
     assert_eq!(head.headers()[header::ACCEPT_RANGES], "bytes");
     assert!(!head.headers().contains_key(header::CONTENT_RANGE));
     let etag = head.headers()[header::ETAG].clone();
@@ -1903,7 +1906,7 @@ async fn opus_preload_warms_a_seekable_stream_without_a_body() {
     assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(
         unchanged.headers()[header::CACHE_CONTROL],
-        "private, no-cache"
+        "private, max-age=31536000, immutable"
     );
     assert!(to_bytes(unchanged.into_body(), 0).await.unwrap().is_empty());
 

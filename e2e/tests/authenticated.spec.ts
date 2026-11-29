@@ -47,9 +47,17 @@ test.describe("Authenticated User Flows", () => {
     }
 
     const hlsModuleRequests: string[] = [];
+    const opusPreloadRequests: string[] = [];
     page.context().on("request", (request) => {
-      if (new URL(request.url()).pathname.includes("/chunks/hls-playback.")) {
+      const pathname = new URL(request.url()).pathname;
+      if (pathname.includes("/chunks/hls-playback.")) {
         hlsModuleRequests.push(request.url());
+      }
+      if (
+        pathname.endsWith(".opus") &&
+        request.headers()["range"] === "bytes=0-98303"
+      ) {
+        opusPreloadRequests.push(request.url());
       }
     });
     let savedTrackId = "";
@@ -141,6 +149,7 @@ test.describe("Authenticated User Flows", () => {
       "src",
       /\/opus-96k-v1\.opus$/,
     );
+    await expect.poll(() => opusPreloadRequests.length).toBeGreaterThan(0);
     expect(hlsModuleRequests).toHaveLength(0);
     await expect(lunaTrack).toHaveClass(/bg-secondary/);
     await expect(midnightEchoesTrack).not.toHaveClass(/bg-secondary/);
