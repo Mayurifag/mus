@@ -35,7 +35,7 @@
         artist: metadata.artist,
         thumbnailUrl: metadata.thumbnail_url,
         duration: metadata.duration,
-        tags: (metadata.tags ?? []).map((tag) => tag.name),
+        tags: metadata.tags.map((tag) => tag.name),
       });
     } catch (error) {
       if (

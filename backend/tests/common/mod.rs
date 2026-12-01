@@ -6,7 +6,7 @@ use std::{
 
 use mus_backend::{db::init_db, state::AppState};
 use rusqlite::Connection;
-use tokio::sync::{broadcast, Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 
 pub fn test_state(data_dir: PathBuf, mut conn: Connection) -> AppState {
     let music_dir = data_dir.join("music");

@@ -1,4 +1,4 @@
-use axum::{http::StatusCode, response::IntoResponse, response::Response, Json};
+use axum::{Json, http::StatusCode, response::IntoResponse, response::Response};
 use serde_json::json;
 
 /// An HTTP error whose display text is sent to the client as JSON `detail`.
@@ -54,11 +54,6 @@ impl AppError {
     pub fn too_many(message: &str) -> Self {
         Self::new(StatusCode::TOO_MANY_REQUESTS, message.into())
     }
-
-    /// Creates a 413 response without an internal cause.
-    pub fn payload_too_large(message: String) -> Self {
-        Self::new(StatusCode::PAYLOAD_TOO_LARGE, message)
-    }
 }
 
 impl std::fmt::Display for AppError {
@@ -102,16 +97,6 @@ macro_rules! internal_error_from {
 internal_error_from!(std::io::Error);
 internal_error_from!(rusqlite::Error);
 internal_error_from!(serde_json::Error);
-
-impl From<axum::extract::multipart::MultipartError> for AppError {
-    fn from(error: axum::extract::multipart::MultipartError) -> Self {
-        Self {
-            status: error.status(),
-            message: error.body_text(),
-            cause: Some(error.into()),
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

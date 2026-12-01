@@ -1,7 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use anyhow::Result;
-use futures_util::{stream, StreamExt};
+use futures_util::{StreamExt, stream};
 use reqwest::Url;
 use serde::Deserialize;
 
@@ -203,14 +203,16 @@ mod tests {
         .unwrap();
         assert_eq!(artwork.title, "Recording");
         assert_eq!(artwork.thumbnail_url, "cover.jpg");
-        assert!(release_artwork(
-            "Recording".into(),
-            Release {
-                id: "id".into(),
-                title: String::new()
-            },
-            Vec::new()
-        )
-        .is_none());
+        assert!(
+            release_artwork(
+                "Recording".into(),
+                Release {
+                    id: "id".into(),
+                    title: String::new()
+                },
+                Vec::new()
+            )
+            .is_none()
+        );
     }
 }

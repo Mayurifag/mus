@@ -34,9 +34,9 @@ pub use schema::init_db;
 pub(crate) use tags::set_track_tags;
 pub use tags::{set_download_tags, track_tags_finalized};
 pub(crate) use tracks::{
-    artist_values, delete_track_row, errored_tracks, get_track_source, list_tracks_by_category,
-    relocate_tracks, save_track, save_track_fingerprint, scan_tracks, upsert_scanned_track,
-    ScanTrack, TrackMove, TrackSource,
+    ScanTrack, TrackMove, TrackSource, artist_values, delete_track_row, errored_tracks,
+    get_track_source, list_tracks_by_category, relocate_tracks, save_track, save_track_fingerprint,
+    scan_tracks, upsert_scanned_track,
 };
 pub use tracks::{backfill_cover_thumbhashes, get_track, list_tracks};
 

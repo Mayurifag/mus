@@ -4,7 +4,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use tempfile::TempPath;
 use tokio::process::Command;
 
@@ -44,7 +44,7 @@ pub struct AudioUpdateResult {
     pub path: PathBuf,
     /// Whether bytes or the path changed, not merely whether an update was requested.
     pub changed: bool,
-    /// Whether bytes changed, requiring fingerprint/artwork/HLS refresh by the caller.
+    /// Whether bytes changed, requiring fingerprint, artwork, and stream-cache refresh.
     pub content_changed: bool,
 }
 

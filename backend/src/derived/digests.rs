@@ -20,32 +20,15 @@ use crate::{
 
 use super::StreamFile;
 
-#[cfg(all(test, unix))]
-type BeforeHash = Arc<dyn Fn(&Path) + Send + Sync>;
-
 #[derive(Clone, Default)]
 pub(crate) struct StreamDigests {
     #[cfg(unix)]
     recent: Arc<Mutex<VecDeque<(FileIdentity, String)>>>,
-    #[cfg(all(test, unix))]
-    before_hash: Option<BeforeHash>,
 }
 
 impl StreamDigests {
-    #[cfg(all(test, unix))]
-    pub(crate) fn with_before_hash(before_hash: impl Fn(&Path) + Send + Sync + 'static) -> Self {
-        Self {
-            before_hash: Some(Arc::new(before_hash)),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn open(
-        &self,
-        path: &Path,
-        expected_size: Option<u64>,
-    ) -> Result<StreamFile, AppError> {
-        self.open_file(path, expected_size).map_err(|error| {
+    pub(crate) fn open(&self, path: &Path) -> Result<StreamFile, AppError> {
+        self.open_file(path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 AppError::not_found("Audio stream not found")
             } else {
@@ -59,11 +42,7 @@ impl StreamDigests {
         if cfg!(unix) && source.file_signature.is_some() {
             return Ok(());
         }
-        if self
-            .hash_file_fresh(&source.path, file, metadata, None)?
-            .hash
-            != id
-        {
+        if self.hash_file_fresh(file, metadata)?.hash != id {
             return Err(AppError::conflict("Audio file changed"));
         }
         Ok(())
@@ -75,25 +54,19 @@ impl StreamDigests {
         id: &str,
     ) -> Result<File, AppError> {
         let (file, metadata) = open_source_file(source)?;
-        let stream = self.hash_file_fresh(&source.path, file, metadata, None)?;
+        let stream = self.hash_file_fresh(file, metadata)?;
         if stream.hash != id {
             return Err(AppError::conflict("Audio file changed"));
         }
         Ok(stream.file)
     }
 
-    fn open_file(&self, path: &Path, expected_size: Option<u64>) -> io::Result<StreamFile> {
-        let (file, metadata) = open_file(path, expected_size)?;
-        self.hash_file(path, file, metadata, expected_size)
+    fn open_file(&self, path: &Path) -> io::Result<StreamFile> {
+        let (file, metadata) = open_file(path)?;
+        self.hash_file(file, metadata)
     }
 
-    fn hash_file(
-        &self,
-        _path: &Path,
-        file: File,
-        metadata: std::fs::Metadata,
-        expected_size: Option<u64>,
-    ) -> io::Result<StreamFile> {
+    fn hash_file(&self, file: File, metadata: std::fs::Metadata) -> io::Result<StreamFile> {
         #[cfg(unix)]
         let size = metadata.len();
         #[cfg(unix)]
@@ -103,7 +76,7 @@ impl StreamDigests {
             return Ok(StreamFile { file, size, hash });
         }
 
-        let stream = self.hash_file_fresh(_path, file, metadata, expected_size)?;
+        let stream = self.hash_file_fresh(file, metadata)?;
         #[cfg(unix)]
         if identity.inode != 0 && identity.changed != (0, 0) {
             self.remember(identity, stream.hash.clone());
@@ -113,32 +86,19 @@ impl StreamDigests {
 
     fn hash_file_fresh(
         &self,
-        _path: &Path,
         mut file: File,
         metadata: std::fs::Metadata,
-        expected_size: Option<u64>,
     ) -> io::Result<StreamFile> {
         let size = metadata.len();
         #[cfg(unix)]
         let identity = FileIdentity::from(&metadata);
         #[cfg(not(unix))]
         let identity = file_signature(&metadata);
-        #[cfg(all(test, unix))]
-        if let Some(before_hash) = &self.before_hash {
-            before_hash(_path);
-        }
         let hash = hash_audio_bytes(&mut file)?;
         let after = file.metadata()?;
-        if expected_size.is_some_and(|expected| after.len() != expected) {
-            return Err(io::ErrorKind::NotFound.into());
-        }
         #[cfg(unix)]
-        {
-            if FileIdentity::from(&after) != identity
-                && (expected_size.is_none() || after.nlink() != 0)
-            {
-                return Err(io::Error::other("Audio file changed while hashing"));
-            }
+        if FileIdentity::from(&after) != identity {
+            return Err(io::Error::other("Audio file changed while hashing"));
         }
         #[cfg(not(unix))]
         if file_signature(&after) != identity {
@@ -174,7 +134,7 @@ impl StreamDigests {
 }
 
 fn open_source_file(source: &TrackSource) -> Result<(File, std::fs::Metadata), AppError> {
-    let (file, metadata) = open_file(&source.path, None).map_err(|error| {
+    let (file, metadata) = open_file(&source.path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             AppError::not_found("Audio file not found")
         } else {
@@ -194,11 +154,11 @@ fn open_source_file(source: &TrackSource) -> Result<(File, std::fs::Metadata), A
     Ok((file, metadata))
 }
 
-fn open_file(path: &Path, expected_size: Option<u64>) -> io::Result<(File, std::fs::Metadata)> {
+fn open_file(path: &Path) -> io::Result<(File, std::fs::Metadata)> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     let size = metadata.len();
-    if !metadata.is_file() || size == 0 || expected_size.is_some_and(|expected| size != expected) {
+    if !metadata.is_file() || size == 0 {
         return Err(io::ErrorKind::NotFound.into());
     }
     Ok((file, metadata))

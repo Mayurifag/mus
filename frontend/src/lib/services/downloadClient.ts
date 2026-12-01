@@ -6,16 +6,7 @@ export interface TrackMetadata {
   artist: string;
   thumbnail_url: string | null;
   duration: number | null;
-  tags?: { name: string; display_name: string }[];
-}
-
-export async function startDownload(url: string): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/downloads/url`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
-  });
-  await handleApiResponse(response, { context: "startDownload" });
+  tags: { name: string; display_name: string }[];
 }
 
 export async function fetchMetadata(url: string): Promise<TrackMetadata> {
@@ -24,7 +15,7 @@ export async function fetchMetadata(url: string): Promise<TrackMetadata> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ url }),
   });
-  return handleApiResponse(response, { context: "fetchMetadata" });
+  return handleApiResponse(response, "fetchMetadata");
 }
 
 export async function confirmDownload(
@@ -39,5 +30,5 @@ export async function confirmDownload(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ url, title, artist, artwork_url: artworkUrl, tags }),
   });
-  await handleApiResponse(response, { context: "confirmDownload" });
+  await handleApiResponse(response, "confirmDownload");
 }

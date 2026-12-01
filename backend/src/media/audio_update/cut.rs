@@ -2,12 +2,12 @@
 
 use std::{path::Path, process::Stdio, time::Duration};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use id3::{TagLike, Version};
 use tempfile::TempPath;
 use tokio::process::Command;
 
-use super::{staging_file, AudioUpdate};
+use super::{AudioUpdate, staging_file};
 use crate::{
     media::{
         cut::{cut_filter, read_cut_source, validate_cut},

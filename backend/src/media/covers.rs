@@ -2,8 +2,8 @@
 
 use std::{fs::File, io::BufReader, path::Path, process::Stdio, time::Duration};
 
-use anyhow::{ensure, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use image_webp::WebPDecoder;
 use tempfile::TempPath;
 #[cfg(not(all(test, unix)))]

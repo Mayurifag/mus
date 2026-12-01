@@ -2,15 +2,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use axum::{
+    Extension,
     extract::{Path as AxumPath, Request, State},
     response::Response,
-    Extension,
 };
 use tokio::fs;
 
 use crate::{
     db::get_track_source,
-    derived::{serve_stream_file, StreamDigests, VerifiedStreamSource},
+    derived::{StreamDigests, VerifiedStreamSource, serve_stream_file},
     error::AppError,
     state::AppState,
 };
@@ -46,15 +46,10 @@ pub(crate) async fn get_opus(
         encode_opus(&state, verified, dir, &path).await?;
     }
 
-    serve_stream_file(
-        request,
-        "audio/ogg",
-        "private, max-age=31536000, immutable",
-        move || {
-            digests.verify_source(&source, &id)?;
-            digests.open(&path, None)
-        },
-    )
+    serve_stream_file(request, move || {
+        digests.verify_source(&source, &id)?;
+        digests.open(&path)
+    })
     .await
 }
 
@@ -91,7 +86,7 @@ async fn encode_opus(
         ])
         .arg(&temp);
 
-    source.encode(state, command, "Opus").await?;
+    source.encode(state, command).await?;
     fs::rename(&temp, path).await?;
     Ok(())
 }

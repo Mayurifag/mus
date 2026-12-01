@@ -2,21 +2,21 @@ use std::{
     fs,
     path::Path,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use axum::{
+    Router,
     body::Body,
     http::{Response, StatusCode},
     routing::get,
-    Router,
 };
 use id3::{
-    frame::{Chapter, Picture, PictureType},
     Tag, TagLike, Version,
+    frame::{Chapter, Picture, PictureType},
 };
 use reqwest::{Client, Request};
 use serde_json::json;
@@ -139,10 +139,12 @@ async fn fast_oembed_never_starts_ytdlp_and_returns_nullable_duration() {
     assert_eq!(response.title, "Song");
     assert_eq!(response.artist, "Artist");
     assert!(response.duration.is_none());
-    assert!(response
-        .thumbnail_url
-        .unwrap()
-        .starts_with("https://i.ytimg.com/"));
+    assert!(
+        response
+            .thumbnail_url
+            .unwrap()
+            .starts_with("https://i.ytimg.com/")
+    );
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
@@ -465,12 +467,14 @@ fn metadata_extraction_and_download_flags_keep_quality_and_required_features() {
         .get_args()
         .map(|arg| arg.to_str().unwrap())
         .collect();
-    assert!(args
-        .windows(2)
-        .any(|args| args == ["--socket-timeout", "3"]));
-    assert!(args
-        .windows(2)
-        .any(|args| args == ["--extractor-retries", "0"]));
+    assert!(
+        args.windows(2)
+            .any(|args| args == ["--socket-timeout", "3"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|args| args == ["--extractor-retries", "0"])
+    );
     assert!(args.contains(&"--skip-download"));
     assert!(args.contains(&"--no-check-formats"));
     assert_eq!(args[args.len() - 2], "--");
@@ -486,12 +490,14 @@ fn metadata_extraction_and_download_flags_keep_quality_and_required_features() {
             .map(|arg| arg.to_str().unwrap())
             .collect();
         assert!(args.windows(2).any(|args| args == ["--audio-quality", "0"]));
-        assert!(args
-            .windows(2)
-            .any(|args| args == ["--format", "bestaudio/best"]));
-        assert!(args
-            .windows(2)
-            .any(|args| args == ["--sponsorblock-remove", "all"]));
+        assert!(
+            args.windows(2)
+                .any(|args| args == ["--format", "bestaudio/best"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|args| args == ["--sponsorblock-remove", "all"])
+        );
         assert!(args.contains(&"--embed-chapters"));
         assert!(args.contains(&"--embed-metadata"));
         assert_eq!(args.contains(&"--embed-thumbnail"), embed_thumbnail);
@@ -573,13 +579,15 @@ fn matching_v23_tags_are_not_rewritten_and_custom_cover_preserves_chapters() {
     let chapter = Tag::read_from_path(&path).unwrap().get("CHAP").cloned();
     let cover = tmp.path().join("cover.jpg");
     fs::write(&cover, [4, 5, 6]).unwrap();
-    assert!(publish::prepare_tags(
-        &path,
-        Some("Chosen title"),
-        Some("Chosen artist"),
-        Some(&cover)
-    )
-    .unwrap());
+    assert!(
+        publish::prepare_tags(
+            &path,
+            Some("Chosen title"),
+            Some("Chosen artist"),
+            Some(&cover)
+        )
+        .unwrap()
+    );
     let tag = Tag::read_from_path(&path).unwrap();
     assert_eq!(tag.get("CHAP"), chapter.as_ref());
     assert_eq!(tag.title(), Some("Chosen title"));

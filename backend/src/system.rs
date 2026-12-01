@@ -1,12 +1,12 @@
 use std::time::Duration;
 use tokio::fs;
 
-use axum::{extract::State, Json};
-use serde_json::{json, Value};
+use axum::{Json, extract::State};
+use serde_json::{Value, json};
 
 use crate::{
     error::AppError, events, files::can_write, models::MusicDirectoryStatus,
-    process::command_output_text_with_timeout, scanner::scan_music_dir, state::AppState,
+    process::command_output_text_with_timeout, state::AppState,
 };
 
 pub async fn get_permissions(State(state): State<AppState>) -> Json<Value> {
@@ -78,9 +78,4 @@ pub async fn update_yt_dlp(State(state): State<AppState>) -> Result<Json<Value>,
         "yt-dlp update completed"
     );
     Ok(Json(json!({"yt_dlp_version": version, "output": output})))
-}
-
-pub async fn rescan(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
-    scan_music_dir(state).await?;
-    Ok(Json(json!({"status": "ok"})))
 }

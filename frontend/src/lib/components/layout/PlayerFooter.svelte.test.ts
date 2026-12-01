@@ -20,7 +20,8 @@ vi.mock("$lib/stores/trackStore", () => {
           has_cover: true,
           cover_small_url: "/api/v1/tracks/1/covers/small.webp",
           cover_original_url: "/api/v1/tracks/1/covers/original.webp",
-          hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+          opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+          tags: [],
         },
         is_shuffle: false,
       });
@@ -55,6 +56,20 @@ import type { TimeRange } from "$lib/types";
 import { writable } from "svelte/store";
 import PlayerFooter from "./PlayerFooter.svelte";
 
+function mockAudioService(overrides: Partial<AudioService> = {}): AudioService {
+  return {
+    isPlayingStore: writable(false),
+    isMutedStore: writable(false),
+    currentTimeStore: writable(0),
+    durationStore: writable(0),
+    volumeStore: writable(1),
+    isRepeatStore: writable(false),
+    currentBufferedRangesStore: writable<TimeRange[]>([]),
+    toggleRepeat: vi.fn(),
+    ...overrides,
+  } as unknown as AudioService;
+}
+
 describe("PlayerFooter component", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -76,23 +91,11 @@ describe("PlayerFooter component", () => {
   });
 
   it("should toggle repeat state when repeat button is clicked", async () => {
-    const mockIsRepeatStore = {
-      subscribe: vi.fn((callback) => {
-        callback(false);
-        return () => {};
-      }),
-      set: vi.fn(),
-      update: vi.fn(),
-    };
-
-    const mockAudioService = {
-      isRepeat: false,
-      isRepeatStore: mockIsRepeatStore,
-      toggleRepeat: vi.fn(),
-    } as unknown as AudioService;
+    const toggleRepeat = vi.fn();
+    const audioService = mockAudioService({ toggleRepeat });
 
     const { container } = render(PlayerFooter, {
-      audioService: mockAudioService,
+      audioService,
     });
 
     const repeatButton = container.querySelector(
@@ -101,7 +104,7 @@ describe("PlayerFooter component", () => {
     expect(repeatButton).toBeTruthy();
 
     await fireEvent.click(repeatButton as Element);
-    expect(mockAudioService.toggleRepeat).toHaveBeenCalledOnce();
+    expect(toggleRepeat).toHaveBeenCalledOnce();
   });
 
   describe("buffered ranges integration", () => {
@@ -114,17 +117,14 @@ describe("PlayerFooter component", () => {
       const mockBufferedRangesStore = writable(bufferedRanges);
       const mockDurationStore = writable(180);
       const mockCurrentTimeStore = writable(30);
-      const mockIsPlayingStore = writable(false);
-
-      const mockAudioService = {
+      const audioService = mockAudioService({
         currentBufferedRangesStore: mockBufferedRangesStore,
         durationStore: mockDurationStore,
         currentTimeStore: mockCurrentTimeStore,
-        isPlayingStore: mockIsPlayingStore,
-      } as unknown as AudioService;
+      });
 
       const { container } = render(PlayerFooter, {
-        audioService: mockAudioService,
+        audioService,
       });
 
       const bufferedSegments = container.querySelectorAll(".bg-accent\\/20");

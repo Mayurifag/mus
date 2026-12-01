@@ -4,11 +4,11 @@ use std::{
 };
 
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use super::run;
 use crate::{
-    categories::{category_display_name, inferred_tag_names, CATEGORIES},
+    categories::{CATEGORIES, category_display_name, inferred_tag_names},
     models::{Tag, Track},
     state::AppState,
 };
@@ -20,11 +20,6 @@ pub(super) fn ensure_seed_tags(conn: &Connection) -> Result<()> {
             params![name, display_name],
         )?;
     }
-    Ok(())
-}
-
-pub(super) fn remove_deprecated_tags(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM tag WHERE name = 'gachi'", [])?;
     Ok(())
 }
 

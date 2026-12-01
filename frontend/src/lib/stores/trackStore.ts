@@ -28,7 +28,7 @@ export interface TrackState {
   playRequestId: number;
 }
 
-export interface TrackStoreState extends TrackState {
+interface TrackStoreState extends TrackState {
   readonly currentTrackIndex: number | null;
   readonly currentTrack: Track | null;
   readonly playHistory: Track[];

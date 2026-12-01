@@ -1,6 +1,6 @@
 use super::*;
 use crate::media::ProbeProgram;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -71,9 +71,11 @@ async fn assert_probe_failure_preserves_track(state: &AppState, id: &str) -> Vec
     let track = db::get_track(state, id).await.unwrap().unwrap();
     let path = PathBuf::from(&track.file_path);
     fs::write(&path, b"audio fixture").unwrap();
-    assert!(db::set_download_tags(state, id, &path, &["ost".into()])
-        .await
-        .unwrap());
+    assert!(
+        db::set_download_tags(state, id, &path, &["ost".into()])
+            .await
+            .unwrap()
+    );
     let cover = state.covers_dir.join(format!("{id}_small.webp"));
     fs::write(&cover, b"cached cover").unwrap();
     let mut events = state.events.subscribe();
@@ -182,9 +184,11 @@ async fn normalizing_a_discovered_track_preserves_categories_set_after_discovery
     let path = state.music_dir.join("Artist  - Song.wav");
     fs::write(&path, b"test audio for a rename without a tag rewrite").unwrap();
     let discovered = db::scan_tracks(&state, None).await.unwrap().remove(0);
-    assert!(db::set_download_tags(&state, &id, &path, &["cover".into()])
-        .await
-        .unwrap());
+    assert!(
+        db::set_download_tags(&state, &id, &path, &["cover".into()])
+            .await
+            .unwrap()
+    );
 
     let (track, _) = normalize_existing_track(&state, &discovered, &path)
         .await
@@ -354,10 +358,12 @@ async fn removed_directory_removes_only_its_registered_tracks() {
         .unwrap();
 
     assert!(db::get_track(&state, &id).await.unwrap().is_none());
-    assert!(db::get_track(&state, &unrelated_id)
-        .await
-        .unwrap()
-        .is_some());
+    assert!(
+        db::get_track(&state, &unrelated_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
     let event = events.try_recv().unwrap();
     assert_eq!(event.action_key.as_deref(), Some("track_deleted"));
     assert_eq!(event.action_payload.unwrap()["id"], id);
@@ -369,9 +375,11 @@ async fn unavailable_music_root_does_not_erase_the_library() {
     let (_directory, state, id) = state_with_track(Path::new("song.wav"));
     let song = state.music_dir.join("song.wav");
     fs::write(&song, b"registered audio").unwrap();
-    assert!(db::set_download_tags(&state, &id, &song, &["ost".into()])
-        .await
-        .unwrap());
+    assert!(
+        db::set_download_tags(&state, &id, &song, &["ost".into()])
+            .await
+            .unwrap()
+    );
     let cover = state.covers_dir.join(format!("{id}_small.webp"));
     fs::write(&cover, b"cached cover").unwrap();
     let mut events = state.events.subscribe();
@@ -438,9 +446,11 @@ async fn path_lookup_failures_do_not_delete_registered_tracks() {
             sync_changed_paths(state.clone(), vec![track_path.clone()]).await
         };
         let error = result.unwrap_err();
-        assert!(error.chain().any(|cause| cause
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() != std::io::ErrorKind::NotFound)));
+        assert!(error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+        }));
         assert!(db::get_track(&state, &id).await.unwrap().is_some());
         assert!(events.try_recv().is_err());
     }

@@ -108,7 +108,7 @@ pub async fn can_write(path: &Path) -> bool {
 
 #[cfg(target_os = "linux")]
 async fn can_write_dir(path: &Path) -> bool {
-    use rustix::fs::{access, Access};
+    use rustix::fs::{Access, access};
 
     let path = path.to_path_buf();
     // BusyBox's `test -w` can report writable permission bits on read-only mounts.

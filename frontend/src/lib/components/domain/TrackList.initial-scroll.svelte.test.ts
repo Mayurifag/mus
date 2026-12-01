@@ -22,7 +22,8 @@ const track: Track = {
   has_cover: false,
   cover_small_url: null,
   cover_original_url: null,
-  hls_url: "/song.m3u8",
+  opus_url: "/song.opus",
+  tags: [],
   updated_at: 1,
 };
 const scrollIntoView = vi.fn();

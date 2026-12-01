@@ -1,8 +1,8 @@
 use std::{env, path::Path, time::Duration};
 
 use notify::{
-    event::{EventKind, ModifyKind, RemoveKind, RenameMode},
     Config, Event, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher,
+    event::{EventKind, ModifyKind, RemoveKind, RenameMode},
 };
 use tokio::{sync::mpsc, time};
 

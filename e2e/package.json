@@ -4,7 +4,7 @@
   "description": "E2E testing suite for mus",
   "type": "module",
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.14.0"
   },
   "scripts": {
     "test:e2e": "./run-tests.sh headless",
@@ -19,6 +19,6 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "music-metadata": "^13.0.1"
+    "music-metadata": "^13.0.3"
   }
 }

@@ -10,7 +10,6 @@ use axum::{
     extract::Query,
     http::header,
     response::Response,
-    Json,
 };
 
 use crate::{
@@ -24,10 +23,7 @@ use cover_art_archive::search_cover_art_archive;
 mod itunes;
 mod youtube;
 pub use download::download_artwork_as_jpeg;
-use itunes::{
-    query_contains_apple_music_url, search_itunes, search_itunes_artist_catalog,
-    search_itunes_quick,
-};
+use itunes::{query_contains_apple_music_url, search_itunes_artist_catalog, search_itunes_quick};
 use youtube::search_youtube;
 
 const USER_AGENT: &str = "mus/0.1 artwork search";
@@ -35,13 +31,6 @@ const ARTWORK_CACHE_TTL: Duration = Duration::from_secs(600);
 type ArtworkCacheEntry = (Instant, Vec<ArtworkSearchResult>);
 type ArtworkCache = Mutex<HashMap<String, ArtworkCacheEntry>>;
 static ARTWORK_CACHE: OnceLock<ArtworkCache> = OnceLock::new();
-
-pub async fn search_artwork(
-    Query(query): Query<ArtworkSearchQuery>,
-) -> Result<Json<Vec<ArtworkSearchResult>>, AppError> {
-    let results = search(&query).await;
-    Ok(Json(results))
-}
 
 pub async fn stream_artwork(Query(query): Query<ArtworkSearchQuery>) -> Result<Response, AppError> {
     let stream = async_stream::stream! {
@@ -108,39 +97,6 @@ pub async fn stream_artwork(Query(query): Query<ArtworkSearchQuery>) -> Result<R
         .header(header::CONTENT_TYPE, "application/x-ndjson")
         .body(Body::from_stream(stream))
         .map_err(|error| anyhow!(error))?)
-}
-
-async fn search(query: &ArtworkSearchQuery) -> Vec<ArtworkSearchResult> {
-    let cache_key = artwork_cache_key(query);
-    if let Some(results) = cached_artwork_results(&cache_key) {
-        return results;
-    }
-    let mut results = Vec::new();
-    let itunes_sufficient = match search_itunes(query).await {
-        Ok(itunes) => {
-            results.extend(itunes);
-            results.len() >= 4 || query_contains_apple_music_url(query)
-        }
-        Err(error) => {
-            tracing::warn!(provider = "iTunes", %error, "artwork provider failed");
-            false
-        }
-    };
-    if !itunes_sufficient {
-        match search_youtube(query).await {
-            Ok(youtube) => results.extend(youtube),
-            Err(error) => tracing::warn!(provider = "YouTube", %error, "artwork provider failed"),
-        }
-        match search_cover_art_archive(query).await {
-            Ok(covers) => results.extend(covers),
-            Err(error) => {
-                tracing::warn!(provider = "Cover Art Archive", %error, "artwork provider failed")
-            }
-        }
-    }
-    let results = dedupe_and_sort(results, query);
-    cache_artwork_results(cache_key, results.clone());
-    results
 }
 
 fn search_term(query: &ArtworkSearchQuery) -> String {

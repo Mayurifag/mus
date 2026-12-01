@@ -33,7 +33,6 @@ export class StreamPreloadService {
   private readonly preloads = new Map<string, AbortController>();
 
   constructor(
-    private readonly supportsOpus: boolean,
     private readonly fetchFn: typeof fetch = globalThis.fetch.bind(globalThis),
   ) {}
 
@@ -44,9 +43,9 @@ export class StreamPreloadService {
   ): void {
     const nextKey =
       nextTrack && nextTrack.id !== currentTrack?.id
-        ? this.preloadUrl(nextTrack)
+        ? nextTrack.opus_url
         : null;
-    const currentKey = currentTrack && this.preloadUrl(currentTrack);
+    const currentKey = currentTrack?.opus_url;
     for (const [url, controller] of this.preloads) {
       if (url !== currentKey && url !== nextKey) {
         controller.abort();
@@ -68,68 +67,21 @@ export class StreamPreloadService {
   }
 
   private async preloadTrack(track: Track, signal: AbortSignal): Promise<void> {
-    if (this.supportsOpus && track.opus_url) {
-      const response = await this.fetchFn(track.opus_url, {
-        headers: {
-          Range: `bytes=0-${OPUS_PRELOAD_BYTES - 1}`,
-        },
-        signal,
-      });
-      if (response.status === 206) {
-        await response.arrayBuffer();
-        return;
-      }
+    const response = await this.fetchFn(track.opus_url, {
+      headers: {
+        Range: `bytes=0-${OPUS_PRELOAD_BYTES - 1}`,
+      },
+      signal,
+    });
+    if (response.status === 206) {
+      await response.arrayBuffer();
+    } else {
       await response.body?.cancel();
-      if (response.ok) return;
     }
-
-    const playlistResponse = await this.fetchFn(track.hls_url, { signal });
-    if (!playlistResponse.ok) return;
-
-    const mediaUrls = firstHlsMediaUrls(
-      playlistResponse.url || track.hls_url,
-      await playlistResponse.text(),
-    );
-
-    await Promise.all(
-      mediaUrls.map(async (mediaUrl) => {
-        const response = await this.fetchFn(mediaUrl, { signal });
-        if (response.ok) await response.arrayBuffer();
-      }),
-    );
-  }
-
-  private preloadUrl(track: Track): string {
-    return (this.supportsOpus && track.opus_url) || track.hls_url;
   }
 
   private ignoreAbort(error: unknown): void {
     if (error instanceof DOMException && error.name === "AbortError") return;
     console.error("Stream preload failed", error);
   }
-}
-
-export function firstHlsMediaUrls(
-  playlistUrl: string,
-  playlist: string,
-): string[] {
-  const resolvedPlaylistUrl = new URL(
-    playlistUrl,
-    globalThis.location?.href,
-  ).toString();
-  const lines = playlist.split("\n").map((value) => value.trim());
-  const urls: string[] = [];
-  const init = lines
-    .find((value) => value.startsWith("#EXT-X-MAP:"))
-    ?.match(/URI="([^"]+)"/)?.[1];
-  if (init) {
-    urls.push(new URL(init, resolvedPlaylistUrl).toString());
-  }
-
-  const segment = lines.find((value) => value !== "" && !value.startsWith("#"));
-  if (segment) {
-    urls.push(new URL(segment, resolvedPlaylistUrl).toString());
-  }
-
-  return urls;
 }

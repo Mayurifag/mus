@@ -4,9 +4,8 @@ use anyhow::Result;
 use id3::{TagLike, Version};
 
 use crate::media::{
-    apply_audio_update,
+    AudioUpdate, apply_audio_update,
     id3_tags::{read_for_update, update_tag},
-    AudioUpdate,
 };
 
 pub(super) async fn publish_download(

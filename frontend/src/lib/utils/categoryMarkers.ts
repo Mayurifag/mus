@@ -11,7 +11,7 @@ export const categoryLabels: Record<string, string> = {
 export const categoryNames = Object.keys(categoryLabels);
 
 export function trackCategoryNames(track: Track): string[] {
-  return (track.tags ?? [])
+  return track.tags
     .map((tag) => tag.name)
     .filter((name) => name in categoryLabels);
 }

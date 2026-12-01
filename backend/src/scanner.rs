@@ -4,17 +4,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{ensure, Context, Result};
-use futures_util::{pin_mut, TryStreamExt};
+use anyhow::{Context, Result, ensure};
+use futures_util::{TryStreamExt, pin_mut};
 use serde_json::json;
 use tokio::fs as async_fs;
 
 use crate::{
-    db::{self, delete_track_row, ScanTrack},
+    db::{self, ScanTrack, delete_track_row},
     derived::delete_track_derived_files,
     events::broadcast,
     files::{file_content_hash, file_signature, inode, is_audio_path},
-    media::{read_metadata, MediaMetadata, RejectedMedia},
+    media::{MediaMetadata, RejectedMedia, read_metadata},
     models::TrackDto,
     state::AppState,
     time::{now, system_time_secs},
@@ -26,7 +26,7 @@ mod watcher;
 use paths::{audio_paths_in_dir, if_present, missing_path};
 pub(crate) use registration::upsert_path;
 use registration::{
-    normalize_existing_track, relocate_registered_paths, upsert_path_with_snapshot, Relocation,
+    Relocation, normalize_existing_track, relocate_registered_paths, upsert_path_with_snapshot,
 };
 pub use watcher::watch_music_dir;
 

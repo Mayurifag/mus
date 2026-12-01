@@ -23,7 +23,8 @@ const track: Track = {
   updated_at: 1,
   cover_small_url: null,
   cover_original_url: null,
-  hls_url: "/song.m3u8",
+  opus_url: "/song.opus",
+  tags: [],
 };
 
 describe("TrackCutEditor", () => {

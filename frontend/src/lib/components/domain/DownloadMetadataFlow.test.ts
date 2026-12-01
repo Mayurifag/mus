@@ -102,7 +102,8 @@ describe("download metadata review", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/song.m3u8",
+        opus_url: "/song.opus",
+        tags: [],
       },
     ]);
     vi.mocked(apiClient.fetchMetadata).mockResolvedValue({
@@ -224,7 +225,8 @@ describe("download metadata review", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/song.m3u8",
+        opus_url: "/song.opus",
+        tags: [],
       },
     ]);
     vi.mocked(apiClient.fetchMetadata).mockResolvedValue({
@@ -435,7 +437,8 @@ describe("download metadata review", () => {
       has_cover: false,
       cover_small_url: null,
       cover_original_url: null,
-      hls_url: "/song.m3u8",
+      opus_url: "/song.opus",
+      tags: [],
     };
     expect(
       existingTitleSuggestions("SONG", [{ id: 1, value: "Artist" }], null, [

@@ -85,12 +85,14 @@ async fn cancellation_cleans_outputs() {
     use_script(path, "exec /bin/sleep 300");
 
     let source = path.join("audio.mp3");
-    assert!(tokio::time::timeout(
-        Duration::from_secs(1),
-        extract_cover(&source, path, "track")
-    )
-    .await
-    .is_err());
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            extract_cover(&source, path, "track")
+        )
+        .await
+        .is_err()
+    );
     assert_cleanup(path);
 }
 
@@ -102,10 +104,12 @@ async fn unsuccessful_or_empty_conversion_cleans_outputs() {
         seed_outputs(path);
         use_script(path, script);
 
-        assert!(extract_cover(&path.join("audio.mp3"), path, "track")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            extract_cover(&path.join("audio.mp3"), path, "track")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_cleanup(path);
     }
 }

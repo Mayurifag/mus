@@ -44,7 +44,8 @@ describe("initial app loading", () => {
       has_cover: false,
       cover_small_url: null,
       cover_original_url: null,
-      hls_url: `/api/v1/tracks/${id}/hls/index.m3u8`,
+      opus_url: `/api/v1/tracks/${id}/opus-96k-v1.opus`,
+      tags: [],
       updated_at: 1,
     });
     vi.stubGlobal(
@@ -101,8 +102,9 @@ describe("initial app loading", () => {
     await waitFor(() => expect(get(trackStore).tracksLoading).toBe(false));
     expect(get(trackStore).tracks).toHaveLength(2);
     expect(get(trackStore).currentTrack?.id).toBe("2");
-    expect(get(audioServiceStore)?.currentTime).toBe(32);
-    expect(get(audioServiceStore)?.isPlaying).toBe(false);
+    const audioService = get(audioServiceStore)!;
+    expect(get(audioService.currentTimeStore)).toBe(32);
+    expect(get(audioService.isPlayingStore)).toBe(false);
     expect(get(permissionsStore).can_write_music_files).toBe(false);
 
     permissions.resolve(json({ can_write_music_files: true }));
@@ -245,7 +247,7 @@ describe("initial app loading", () => {
     const children = createRawSnippet(() => ({ render: () => "<div></div>" }));
     const { unmount } = render(Layout, { props: { children } });
     await waitFor(() => expect(get(trackStore).tracksLoading).toBe(false));
-    document.body.dispatchEvent(new CustomEvent("toggle-sheet"));
+    await fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
     await waitFor(() =>
       expect(
         screen.getAllByPlaceholderText(

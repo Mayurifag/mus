@@ -60,5 +60,5 @@ export async function updateYtDlp(): Promise<{
   const response = await fetch(`${API_BASE_URL}/system/yt-dlp/update`, {
     method: "POST",
   });
-  return handleApiResponse(response, { context: "updateYtDlp" });
+  return handleApiResponse(response, "updateYtDlp");
 }

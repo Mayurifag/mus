@@ -45,8 +45,6 @@
 {#if isAwaitingReview || open}
   <LazyTrackMetadataModal
     bind:open
-    mode="create"
-    isDownload
     suggestedTitle={$downloadStore.title ?? undefined}
     suggestedArtist={$downloadStore.artist ?? undefined}
     suggestedTags={$downloadStore.tags}

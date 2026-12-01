@@ -59,7 +59,8 @@ describe("TrackList component", () => {
         has_cover: true,
         cover_small_url: "/api/v1/tracks/1/covers/small.webp",
         cover_original_url: "/api/v1/tracks/1/covers/original.webp",
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
         updated_at: 1640995200,
       },
       {
@@ -71,7 +72,8 @@ describe("TrackList component", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/2/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/2/opus-96k-v1.opus",
+        tags: [],
         updated_at: 1640995300,
       },
     ];

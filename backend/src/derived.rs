@@ -10,7 +10,7 @@ use anyhow::Context;
 use axum::{
     body::Body,
     extract::Request,
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use tokio::{
@@ -35,13 +35,11 @@ pub(crate) struct VerifiedStreamSource {
 pub(crate) struct StreamFile {
     file: File,
     size: u64,
-    pub(crate) hash: String,
+    hash: String,
 }
 
 pub(crate) async fn serve_stream_file(
     request: Request,
-    content_type: &'static str,
-    cache_control: &'static str,
     open: impl FnOnce() -> Result<StreamFile, AppError> + Send + 'static,
 ) -> Result<Response, AppError> {
     let StreamFile { file, size, hash } = tokio::task::spawn_blocking(open)
@@ -55,7 +53,10 @@ pub(crate) async fn serve_stream_file(
         return Ok(StatusCode::PRECONDITION_FAILED.into_response());
     }
     let response = Response::builder()
-        .header(header::CACHE_CONTROL, cache_control)
+        .header(
+            header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        )
         .header(header::ETAG, &validator);
     if etag_condition_matches(headers, header::IF_NONE_MATCH, &validator, true) {
         return Ok(response
@@ -102,7 +103,7 @@ pub(crate) async fn serve_stream_file(
         Body::from_stream(ReaderStream::with_capacity(file.take(length), 64 * 1024))
     };
     Ok(response
-        .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
+        .header(header::CONTENT_TYPE, HeaderValue::from_static("audio/ogg"))
         .header(header::CONTENT_LENGTH, length)
         .body(body)
         .context("Stream response failed")?)
@@ -182,22 +183,17 @@ impl VerifiedStreamSource {
         Ok(command)
     }
 
-    pub(crate) async fn encode(
-        self,
-        state: &AppState,
-        command: Command,
-        format: &'static str,
-    ) -> Result<(), AppError> {
+    pub(crate) async fn encode(self, state: &AppState, command: Command) -> Result<(), AppError> {
         state
             .shutdown
             .run_until_cancelled(run_command_status(command, Duration::from_hours(6)))
             .await
-            .with_context(|| format!("{format} generation interrupted by shutdown"))?
+            .context("Opus generation interrupted by shutdown")?
             .and_then(|status| {
                 anyhow::ensure!(status.success(), "ffmpeg exited with {status}");
                 Ok(())
             })
-            .with_context(|| format!("Cannot encode {format} audio"))?;
+            .context("Cannot encode Opus audio")?;
         let metadata = tokio::fs::File::from_std(self.file).metadata().await?;
         if file_signature(&metadata) != self.signature {
             return Err(AppError::conflict("Audio file changed"));
@@ -207,18 +203,15 @@ impl VerifiedStreamSource {
 }
 
 pub async fn delete_track_derived_files(state: &AppState, id: &str) {
-    let hls = state.data_dir.join(".cache").join("hls").join(id);
     let opus = crate::opus::opus_cache_dir(state, id);
     let small = state.covers_dir.join(format!("{id}_small.webp"));
     let original = state.covers_dir.join(format!("{id}_original.webp"));
     let track_id = id.to_owned();
     if let Err(error) = tokio::task::spawn_blocking(move || {
-        for dir in [hls, opus] {
-            if let Err(error) = fs::remove_dir_all(&dir)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                tracing::warn!(track_id, path = %dir.display(), error = %error, "failed to delete audio cache");
-            }
+        if let Err(error) = fs::remove_dir_all(&opus)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(track_id, path = %opus.display(), error = %error, "failed to delete audio cache");
         }
         remove_file(&small);
         remove_file(&original);

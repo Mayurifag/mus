@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.29.0
 
-FROM node:26.13.1-alpine3.24 AS node-runtime
+FROM node:26.14.0-alpine3.24 AS node-runtime
 
-FROM rust:1.100.0-alpine3.24 AS rust-runtime
+FROM rust:1.100.1-alpine3.24 AS rust-runtime
 
 FROM golang:1.27.4-alpine3.24 AS reflex-builder
 RUN go telemetry off && CGO_ENABLED=0 go install github.com/cespare/reflex@v0.3.2

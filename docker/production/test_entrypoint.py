@@ -3,7 +3,6 @@
 import os
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -13,14 +12,13 @@ from urllib.request import urlopen
 
 class EntrypointTests(unittest.TestCase):
     def test_storage_initialization(self):
-        for uid, legacy, existing_cache in [
-            (1000, True, False),
-            (0, True, False),
-            (1000, False, False),
-            (1000, True, True),
+        for uid, existing_cache in [
+            (1000, False),
+            (0, False),
+            (1000, True),
         ]:
             with (
-                self.subTest(uid=uid, legacy=legacy, existing_cache=existing_cache),
+                self.subTest(uid=uid, existing_cache=existing_cache),
                 tempfile.TemporaryDirectory() as directory,
             ):
                 data = Path(directory)
@@ -28,13 +26,11 @@ class EntrypointTests(unittest.TestCase):
                 music.mkdir()
                 os.chown(music, uid, uid)
                 cache = data / ".cache"
-                if legacy:
-                    self.create_database(data / "mus.db", "legacy")
-                    (data / "covers").mkdir()
-                    (data / "covers" / "fixture.webp").write_bytes(b"cover")
                 if existing_cache:
                     cache.mkdir()
-                    self.create_database(cache / "mus.db", "current")
+                    with sqlite3.connect(cache / "mus.db") as connection:
+                        connection.execute("CREATE TABLE retained (value TEXT)")
+                        connection.execute("INSERT INTO retained VALUES ('current')")
                 with tempfile.TemporaryFile() as log:
                     process = subprocess.Popen(
                         ["/app/entrypoint.sh", "/app/mus-backend"],
@@ -45,20 +41,12 @@ class EntrypointTests(unittest.TestCase):
                     try:
                         self.wait_for_health(process, log)
                         with sqlite3.connect(cache / "mus.db") as connection:
-                            if legacy:
+                            if existing_cache:
                                 value = connection.execute(
-                                    "SELECT value FROM committed_data"
+                                    "SELECT value FROM retained"
                                 ).fetchone()[0]
-                                self.assertEqual(
-                                    value, "current" if existing_cache else "legacy"
-                                )
+                                self.assertEqual(value, "current")
                         self.assertEqual((cache / "mus.db").stat().st_uid, uid)
-                        if legacy:
-                            self.assertEqual(
-                                (cache / "covers" / "fixture.webp").read_bytes(),
-                                b"cover",
-                            )
-                            self.assertEqual((data / "mus.db").exists(), existing_cache)
                     finally:
                         process.terminate()
                         exit_code = process.wait(timeout=10)
@@ -91,28 +79,6 @@ class EntrypointTests(unittest.TestCase):
                 finally:
                     if process.poll() is None:
                         process.kill()
-
-    @staticmethod
-    def create_database(path, value):
-        subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                (
-                    "import os, sqlite3, sys; "
-                    "db = sqlite3.connect(sys.argv[1]); "
-                    "db.executescript('PRAGMA journal_mode=WAL; "
-                    "PRAGMA wal_autocheckpoint=0; "
-                    "CREATE TABLE committed_data (value TEXT)'); "
-                    "db.execute('INSERT INTO committed_data VALUES (?)', (sys.argv[2],)); "
-                    "db.commit(); os._exit(0)"
-                ),
-                str(path),
-                value,
-            ],
-            check=True,
-        )
-        assert Path(f"{path}-wal").stat().st_size > 0
 
     def wait_for_health(self, process, log):
         deadline = time.monotonic() + 20

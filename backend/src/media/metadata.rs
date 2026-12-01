@@ -2,7 +2,7 @@
 
 use std::{fmt, path::Path, process::Output, time::Duration};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde_json::Value;
 #[cfg(not(test))]
 use tokio::process::Command;

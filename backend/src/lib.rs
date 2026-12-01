@@ -19,7 +19,6 @@ pub mod error;
 mod events;
 /// File discovery, fingerprints, and directory permissions.
 pub mod files;
-mod hls;
 /// Metadata, artwork, and in-place audio updates.
 pub mod media;
 /// Library records and media edit requests.

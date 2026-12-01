@@ -1,8 +1,8 @@
 use anyhow::Result;
 use rusqlite::Connection;
-use rusqlite_migration::{Migrations, M};
+use rusqlite_migration::{M, Migrations};
 
-use super::tags::{ensure_inferred_category_tags, ensure_seed_tags, remove_deprecated_tags};
+use super::tags::{ensure_inferred_category_tags, ensure_seed_tags};
 
 const MIGRATIONS: &[M<'static>] = &[
     M::up(
@@ -111,7 +111,7 @@ pub fn init_db(conn: &mut Connection) -> Result<()> {
     )?;
     Migrations::from_slice(MIGRATIONS).to_latest(conn)?;
     ensure_seed_tags(conn)?;
-    remove_deprecated_tags(conn)?;
+    conn.execute("DELETE FROM tag WHERE name = 'gachi'", [])?;
     ensure_inferred_category_tags(conn)?;
     Ok(())
 }

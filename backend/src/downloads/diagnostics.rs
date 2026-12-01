@@ -1,8 +1,8 @@
 use std::{process::Output, time::Duration};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use reqwest::Url;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::{process::run_command_output, time::now_nanos};

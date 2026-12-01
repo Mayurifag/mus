@@ -12,7 +12,6 @@
   } from "$lib/stores/trackStore";
   import { selectedTrackIndexes } from "$lib/stores/filteredTrackNavigation";
   import { browser } from "$app/env";
-  import { updateEffectStats } from "$lib/utils/monitoredEffect";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import { clearArtistFilter } from "$lib/utils/artistFilterNavigation";
   import { categoryLabels } from "$lib/utils/categoryMarkers";
@@ -35,23 +34,18 @@
   const visibleTrackCount = $derived(trackIndexes.length);
 
   function rowSelection(id: string) {
-    // Only notify a row when its selected state changes.
     return fromStore(derived(currentTrackId, (selected) => selected === id));
   }
 
-  // Audio playback state variables
   let isPlaying = $state(false);
   let currentTime = $state(0);
   let duration = $state(0);
   let bufferedRanges = $state<TimeRange[]>([]);
 
-  let editModalOpen = $state(false);
   let editingTrack = $state<Track | null>(null);
   let initialScrollDone = false;
 
-  // Subscribe to audio service stores
   $effect(() => {
-    updateEffectStats("TrackList_AudioServiceSubscriptions");
     if (!audioService) return;
 
     const unsubscribers = [
@@ -71,24 +65,7 @@
     return () => unsubscribers.forEach((unsub) => unsub());
   });
 
-  function openEditModal(track: Track) {
-    editingTrack = track;
-    editModalOpen = true;
-  }
-
-  function closeEditModal() {
-    editModalOpen = false;
-    editingTrack = null;
-  }
-
   $effect(() => {
-    if (!editModalOpen && editingTrack) {
-      editingTrack = null;
-    }
-  });
-
-  $effect(() => {
-    updateEffectStats("TrackList_InitialScroll");
     if (!browser || initialScrollDone || $loading) return;
 
     initialScrollDone = true;
@@ -185,7 +162,7 @@
         {duration}
         {isPlaying}
         {bufferedRanges}
-        onEdit={openEditModal}
+        onEdit={(track) => (editingTrack = track)}
       />
     {/each}
   {/if}
@@ -193,9 +170,8 @@
 
 {#if editingTrack}
   <LazyTrackMetadataModal
-    bind:open={editModalOpen}
-    mode="edit"
+    open={true}
     track={editingTrack}
-    onClose={closeEditModal}
+    onClose={() => (editingTrack = null)}
   />
 {/if}

@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use tokio::{process::Command, time};
 
 /// Runs a successful command and returns trimmed, lossily decoded UTF-8 stdout.

@@ -1,13 +1,13 @@
 use std::{io, path::Path};
 
 use axum::{
-    extract::{Path as AxumPath, Query, Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
     Json,
+    extract::{Path as AxumPath, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::fs;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -19,7 +19,7 @@ use crate::{
     error::AppError,
     events::broadcast,
     files::{can_write, is_hash_id},
-    media::{preview_cut, read_cut_source, validate_cut, CutPreview},
+    media::{CutPreview, preview_cut, read_cut_source, validate_cut},
     models::{AudioCut, TrackDto},
     state::AppState,
 };
@@ -27,10 +27,8 @@ use crate::{
 mod failed;
 mod update;
 mod update_plan;
-mod upload;
 pub use failed::{get_errored_tracks, requeue_track};
 pub use update::update_track;
-pub use upload::{upload_body_limit, upload_track};
 
 #[derive(Deserialize)]
 pub struct TracksQuery {

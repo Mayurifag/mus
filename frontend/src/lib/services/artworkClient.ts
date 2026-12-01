@@ -22,19 +22,6 @@ function cacheKey({ title, artist, album }: ArtworkQuery): string {
   );
 }
 
-export async function searchArtwork(
-  query: ArtworkQuery,
-): Promise<ArtworkSearchResult[]> {
-  const response = await fetch(
-    `${API_BASE_URL}/artwork/search?${searchParams(query)}`,
-  );
-  const results = await handleApiResponse<ArtworkSearchResult[]>(response, {
-    context: "searchArtwork",
-  });
-  resultsCache.set(cacheKey(query), results);
-  return results;
-}
-
 export async function searchArtworkStream({
   signal,
   onResults,
@@ -50,8 +37,7 @@ export async function searchArtworkStream({
     `${API_BASE_URL}/artwork/search/stream?${searchParams(query)}`,
     { signal },
   );
-  if (!response.ok)
-    await handleApiResponse(response, { context: "searchArtworkStream" });
+  if (!response.ok) await handleApiResponse(response, "searchArtworkStream");
   if (!response.body) throw new Error("Artwork stream response had no body");
 
   const publish = (line: string) => {

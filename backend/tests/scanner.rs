@@ -8,7 +8,7 @@ use mus_backend::{
     files::{file_content_hash, file_signature, inode},
     scanner::scan_music_dir,
 };
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -136,7 +136,8 @@ fn category_choice_migration_keeps_existing_track_and_tags() {
         "ALTER TABLE track DROP COLUMN cover_thumbhash;
          ALTER TABLE track DROP COLUMN tags_finalized;
          ALTER TABLE track ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
-         PRAGMA user_version = 5;",
+         PRAGMA user_version = 5;
+         INSERT INTO tag (name,display_name) VALUES ('gachi','Gachi');",
     )
     .unwrap();
     conn.execute(
@@ -149,6 +150,14 @@ fn category_choice_migration_keeps_existing_track_and_tags() {
     )
     .unwrap();
     db::init_db(&mut conn).unwrap();
+    let deprecated: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM tag WHERE name='gachi')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!deprecated);
     let row: (String, bool, String) = conn.query_row(
         "SELECT track.title, track.tags_finalized, tag.name FROM track JOIN track_tag ON track_tag.track_id=track.id JOIN tag ON tag.id=track_tag.tag_id WHERE track.id=?1",
         params![id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -254,9 +263,11 @@ async fn confirmed_download_tags_survive_restart_and_changed_file() {
             .await
             .unwrap()
     );
-    assert!(!db::track_tags_finalized(&state, &legacy_track.id)
-        .await
-        .unwrap());
+    assert!(
+        !db::track_tags_finalized(&state, &legacy_track.id)
+            .await
+            .unwrap()
+    );
     assert!(
         db::set_download_tags(&state, &chosen_track.id, &chosen, &[])
             .await
@@ -266,12 +277,14 @@ async fn confirmed_download_tags_survive_restart_and_changed_file() {
         let mut conn = state.db.lock().unwrap();
         db::init_db(&mut conn).unwrap();
     }
-    assert!(db::get_track(&state, &chosen_track.id)
-        .await
-        .unwrap()
-        .unwrap()
-        .tags
-        .is_empty());
+    assert!(
+        db::get_track(&state, &chosen_track.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
     assert_eq!(
         db::get_track(&state, &legacy_track.id)
             .await
@@ -390,9 +403,11 @@ async fn replacing_a_registered_file_with_a_copy_keeps_the_original_entry() {
     assert_eq!(tracks[0].file_path, original.to_string_lossy());
     assert_eq!(tracks[0].tags.len(), 1);
     assert_eq!(tracks[0].tags[0].name, "ost");
-    assert!(db::track_tags_finalized(&state, &original_id)
-        .await
-        .unwrap());
+    assert!(
+        db::track_tags_finalized(&state, &original_id)
+            .await
+            .unwrap()
+    );
     assert_eq!(fs::read(original).unwrap(), original_bytes);
     assert_eq!(fs::read(replaced).unwrap(), original_bytes);
     let event = events.try_recv().unwrap();
@@ -431,9 +446,11 @@ async fn moving_a_registered_file_over_another_keeps_the_moved_track() {
     assert_eq!(tracks[0].id, original_id);
     assert_eq!(tracks[0].file_path, replaced.to_string_lossy());
     assert_eq!(tracks[0].tags[0].name, "ost");
-    assert!(db::track_tags_finalized(&state, &original_id)
-        .await
-        .unwrap());
+    assert!(
+        db::track_tags_finalized(&state, &original_id)
+            .await
+            .unwrap()
+    );
     assert_eq!(file_content_hash(&replaced).unwrap(), original_id);
     let deleted = events.try_recv().unwrap();
     assert_eq!(deleted.action_key.as_deref(), Some("track_deleted"));
@@ -549,14 +566,16 @@ async fn rotating_registered_paths_preserves_content_identity_and_playback() {
         ).unwrap();
         let categories = ["ost", "cover", "mashup"];
         for (track, category) in originals.iter().zip(categories) {
-            assert!(db::set_download_tags(
-                &state,
-                &track.id,
-                Path::new(&track.file_path),
-                &[category.into()]
-            )
-            .await
-            .unwrap());
+            assert!(
+                db::set_download_tags(
+                    &state,
+                    &track.id,
+                    Path::new(&track.file_path),
+                    &[category.into()]
+                )
+                .await
+                .unwrap()
+            );
             fs::write(
                 state.covers_dir.join(format!("{}_small.webp", track.id)),
                 &track.id,
@@ -765,8 +784,6 @@ async fn scan_music_dir_leaves_unchanged_tracks_uncached() {
 
     scan_music_dir(state.clone()).await.unwrap();
 
-    let hls_dir = state.data_dir.join(".cache/hls").join(&content_hash);
-    assert!(!hls_dir.exists());
     let tracks = db::list_tracks(&state).await.unwrap();
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].id, content_hash);
@@ -823,8 +840,6 @@ async fn scan_music_dir_renames_unstructured_filename_from_metadata() {
     assert_eq!(tracks[0].title, "song");
     assert_eq!(tracks[0].artist, "Artist");
     assert_eq!(tracks[0].file_path, renamed_path.to_string_lossy());
-    let hls_dir = state.data_dir.join(".cache/hls").join(&tracks[0].id);
-    assert!(!hls_dir.exists());
     assert!(!path.exists());
     assert!(renamed_path.exists());
 }
@@ -918,9 +933,9 @@ async fn scan_announces_the_previous_id_when_file_contents_change() {
     for cover in &old_covers {
         fs::write(cover, b"old cover").unwrap();
     }
-    let old_hls = state.data_dir.join(".cache/hls").join(&previous.id);
-    fs::create_dir_all(&old_hls).unwrap();
-    fs::write(old_hls.join("index.m3u8"), b"#EXTM3U").unwrap();
+    let old_opus = state.data_dir.join(".cache/opus").join(&previous.id);
+    fs::create_dir_all(&old_opus).unwrap();
+    fs::write(old_opus.join("opus-96k-v1.opus"), b"cached audio").unwrap();
     let mut events = state.events.subscribe();
 
     fs::OpenOptions::new()
@@ -939,7 +954,7 @@ async fn scan_announces_the_previous_id_when_file_contents_change() {
     assert_eq!(payload["previous_id"], previous.id);
     assert_eq!(payload["id"], updated.id);
     assert!(old_covers.iter().all(|cover| !cover.exists()));
-    assert!(!old_hls.exists());
+    assert!(!old_opus.exists());
 }
 
 #[tokio::test]

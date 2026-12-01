@@ -3,16 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use tokio::fs;
 
-use super::{file_snapshot, file_snapshot_from_metadata, paths::if_present, FileSnapshot};
+use super::{FileSnapshot, file_snapshot, file_snapshot_from_metadata, paths::if_present};
 use crate::{
     audio_names::{generate_filename, normalize_artists, normalize_text, parse_artists},
     db::{self, ScanTrack, TrackMove},
     derived::delete_track_derived_files,
     files::{can_write, file_content_hash, file_signature, inode},
-    media::{apply_audio_update, extract_cover, read_metadata, AudioUpdate, MediaMetadata},
+    media::{AudioUpdate, MediaMetadata, apply_audio_update, extract_cover, read_metadata},
     models::{Track, TrackDto},
     state::AppState,
 };

@@ -34,13 +34,13 @@ mod metadata;
 
 pub(crate) use audio_update::prepare_audio_update;
 pub use audio_update::{
-    apply_audio_update, standardize_audio_tags, write_audio_cover, write_audio_tags, AudioUpdate,
-    AudioUpdateResult,
+    AudioUpdate, AudioUpdateResult, apply_audio_update, standardize_audio_tags, write_audio_cover,
+    write_audio_tags,
 };
 pub(crate) use covers::read_cover_thumbhash;
-pub use covers::{extract_cover, GeneratedCover};
-pub use cut::{preview_cut, read_cut_source, validate_cut, CutPreview, CutSource};
+pub use covers::{GeneratedCover, extract_cover};
+pub use cut::{CutPreview, CutSource, preview_cut, read_cut_source, validate_cut};
+pub(crate) use metadata::RejectedMedia;
 #[cfg(test)]
 pub(crate) use metadata::tests::ProbeProgram;
-pub(crate) use metadata::RejectedMedia;
-pub use metadata::{read_metadata, MediaMetadata};
+pub use metadata::{MediaMetadata, read_metadata};

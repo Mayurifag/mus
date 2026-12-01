@@ -4,8 +4,8 @@ use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
 use id3::{
-    frame::{Picture, PictureType},
     Tag, TagLike, Version,
+    frame::{Picture, PictureType},
 };
 use tempfile::TempPath;
 

@@ -97,6 +97,7 @@ describe("DownloadManager", () => {
       artist: "Artist",
       thumbnail_url: null,
       duration: null,
+      tags: [],
     };
     let resolve!: (value: typeof metadata) => void;
     const request = new Promise<typeof metadata>((done) => {
@@ -130,6 +131,7 @@ describe("DownloadManager", () => {
         artist: "Old artist",
         thumbnail_url: null,
         duration: null,
+        tags: [],
       };
       let resolve!: (value: typeof metadata) => void;
       let reject!: (error: Error) => void;
@@ -217,6 +219,7 @@ describe("DownloadManager", () => {
       artist: "Test Artist",
       thumbnail_url: null,
       duration: null,
+      tags: [],
     });
 
     render(DownloadManager);
@@ -244,6 +247,7 @@ describe("DownloadManager", () => {
       artist: "Test Artist",
       thumbnail_url: null,
       duration: null,
+      tags: [],
     });
 
     render(DownloadManager);

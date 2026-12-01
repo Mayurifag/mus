@@ -2,12 +2,9 @@ import { describe, expect, it } from "vitest";
 import { isStaticAsset, shouldSkipCache } from "./serviceWorkerCache";
 
 describe("serviceWorkerCache", () => {
-  it("does not cache API or HLS media routes", () => {
+  it("does not cache API routes", () => {
     expect(shouldSkipCache("/api/v1/tracks")).toBe(true);
-    expect(shouldSkipCache("/api/v1/tracks/1/hls/index.m3u8")).toBe(true);
-    expect(shouldSkipCache("/api/v1/tracks/1/hls/segment-00000.m4s")).toBe(
-      true,
-    );
+    expect(shouldSkipCache("/api/v1/tracks/1/opus-96k-v1.opus")).toBe(true);
   });
 
   it("only treats immutable app assets as static cache entries", () => {

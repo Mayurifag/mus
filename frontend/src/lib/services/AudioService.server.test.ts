@@ -23,7 +23,8 @@ it("can update the source without a browser document", () => {
     has_cover: false,
     cover_small_url: null,
     cover_original_url: null,
-    hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+    opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+    tags: [],
   };
   try {
     expect(typeof document).toBe("undefined");

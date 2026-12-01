@@ -20,7 +20,7 @@ describe("lazy track editor", () => {
   it("closes on Escape while the editor is loading", async () => {
     const onClose = vi.fn();
     render(LazyTrackMetadataModal, {
-      props: { open: true, mode: "edit", onClose },
+      props: { open: true, onClose },
     });
 
     expect(
@@ -40,7 +40,7 @@ describe("lazy track editor", () => {
   it("lets the user close an editor that failed to load", async () => {
     const onClose = vi.fn();
     render(LazyTrackMetadataModal, {
-      props: { open: true, mode: "edit", onClose },
+      props: { open: true, onClose },
     });
 
     expect(await screen.findByRole("alert")).toHaveTextContent(

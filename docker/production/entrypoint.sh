@@ -32,12 +32,6 @@ fi
 export HOME="$data_dir/.cache"
 
 mkdir -p "$data_dir" "$cache_dir"
-# Rust owns migration, including checkpointing the legacy database's WAL.
-for legacy_path in "$data_dir/mus.db" "$data_dir/mus.db-wal" "$data_dir/mus.db-shm" "$data_dir/covers"; do
-  if [ -e "$legacy_path" ]; then
-    chown -R "$runtime_uid:$runtime_gid" "$legacy_path"
-  fi
-done
 chown "$runtime_uid:$runtime_gid" "$data_dir"
 chown -R "$runtime_uid:$runtime_gid" "$cache_dir"
 chown "$runtime_uid:$runtime_gid" /usr/local/bin /usr/local/bin/yt-dlp

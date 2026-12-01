@@ -18,9 +18,6 @@ import { toast } from "svelte-sonner";
 vi.mock("$lib/services/trackClient", async (importOriginal) => ({
   ...(await importOriginal<typeof apiClient>()),
   updateTrack: vi.fn().mockResolvedValue({ status: "queued" }),
-  uploadTrack: vi
-    .fn()
-    .mockResolvedValue({ success: true, message: "Uploaded" }),
 }));
 
 vi.mock("$lib/services/artworkClient", () => ({
@@ -37,7 +34,7 @@ const track: Track = {
   has_cover: false,
   cover_small_url: null,
   cover_original_url: null,
-  hls_url: "/song.m3u8",
+  opus_url: "/song.opus",
   tags: [{ name: "cover", display_name: "Cover" }],
 };
 
@@ -49,7 +46,7 @@ describe("editing track metadata", () => {
   });
 
   it("changes categories without changing punctuation in metadata", async () => {
-    render(TrackMetadataModal, { props: { open: true, mode: "edit", track } });
+    render(TrackMetadataModal, { props: { open: true, track } });
     expect(await screen.findByLabelText("Title")).toHaveValue("Edited Song?");
     const save = screen.getByRole("button", { name: "Save" });
     expect(save).toBeDisabled();
@@ -66,7 +63,7 @@ describe("editing track metadata", () => {
   });
 
   it("preserves punctuation when editing metadata and renaming the file", async () => {
-    render(TrackMetadataModal, { props: { open: true, mode: "edit", track } });
+    render(TrackMetadataModal, { props: { open: true, track } });
     await fireEvent.input(await screen.findByLabelText("Title"), {
       target: { value: "New? Name" },
     });
@@ -89,7 +86,7 @@ describe("editing track metadata", () => {
     trackStore.setTracks([track]);
     try {
       render(TrackMetadataModal, {
-        props: { open: true, mode: "edit", track },
+        props: { open: true, track },
       });
       await fireEvent.input(await screen.findByLabelText("Title"), {
         target: { value: "Queued title" },
@@ -109,14 +106,15 @@ describe("editing track metadata", () => {
     }
   });
 
-  it("shows the retry instruction when the track changed before deletion", async () => {
+  it("keeps the editor open after a failed delete and closes it after a successful retry", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const message = "Track not found; refresh and try again";
-    vi.spyOn(apiClient, "deleteTrack").mockRejectedValueOnce(
-      new Error(message),
-    );
+    vi.spyOn(apiClient, "deleteTrack")
+      .mockRejectedValueOnce(new Error(message))
+      .mockResolvedValueOnce(undefined);
     const errorToast = vi.spyOn(toast, "error").mockReturnValue("toast");
-    render(TrackMetadataModal, { props: { open: true, mode: "edit", track } });
+    const onClose = vi.fn();
+    render(TrackMetadataModal, { props: { open: true, track, onClose } });
     await screen.findByLabelText("Title");
     await fireEvent.click(screen.getByTitle("Delete track"));
     const confirmation = await screen.findByRole("dialog", {
@@ -127,6 +125,11 @@ describe("editing track metadata", () => {
     );
     await waitFor(() => expect(errorToast).toHaveBeenCalledWith(message));
     expect(confirmation).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    await fireEvent.click(
+      within(confirmation).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
   it("keeps an unchanged WAV filename and does not offer a false rename", async () => {
@@ -137,7 +140,7 @@ describe("editing track metadata", () => {
       filename: "Artist - Song.wav",
     };
     render(TrackMetadataModal, {
-      props: { open: true, mode: "edit", track: wav },
+      props: { open: true, track: wav },
     });
     await screen.findByDisplayValue("Song");
     expect(screen.getByText("Artist - Song.wav")).toBeInTheDocument();
@@ -145,7 +148,7 @@ describe("editing track metadata", () => {
   });
 
   it("rejects a filename that fits in characters but exceeds the UTF-8 byte limit", async () => {
-    render(TrackMetadataModal, { props: { open: true, mode: "edit", track } });
+    render(TrackMetadataModal, { props: { open: true, track } });
     await fireEvent.input(await screen.findByLabelText("Title"), {
       target: { value: "Я".repeat(130) },
     });
@@ -156,61 +159,20 @@ describe("editing track metadata", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
-  it("previews an upload's original extension without stripping punctuation from its tags", async () => {
-    const file = new File(["audio"], "original.FLAC", { type: "audio/flac" });
-    render(TrackMetadataModal, {
-      props: {
-        open: true,
-        mode: "create",
-        file,
-        suggestedTitle: "Song?",
-        suggestedArtist: "Artist/Name",
-      },
+  it("keeps inputs available after saving fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(apiClient.updateTrack).mockRejectedValueOnce(
+      new Error("Read-only music directory"),
+    );
+    render(TrackMetadataModal, { props: { open: true, track } });
+    await fireEvent.input(await screen.findByLabelText("Title"), {
+      target: { value: "Keep my edits?" },
     });
-    await screen.findByDisplayValue("Song?");
-    expect(screen.getByText("ArtistName - Song.flac")).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(apiClient.uploadTrack).toHaveBeenCalledWith(
-        file,
-        "Song?",
-        "Artist/Name",
-        undefined,
-      ),
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
     );
+    expect(screen.getByLabelText("Title")).toHaveValue("Keep my edits?");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
-
-  it.each(["edit", "create"] as const)(
-    "keeps %s inputs available after saving fails",
-    async (mode) => {
-      vi.spyOn(console, "error").mockImplementation(() => {});
-      if (mode === "edit")
-        vi.mocked(apiClient.updateTrack).mockRejectedValueOnce(
-          new Error("Read-only music directory"),
-        );
-      else
-        vi.mocked(apiClient.uploadTrack).mockRejectedValueOnce(
-          new Error("Read-only music directory"),
-        );
-      const props =
-        mode === "edit"
-          ? { mode, track }
-          : {
-              mode,
-              file: new File(["audio"], "song.wav"),
-              suggestedTitle: "Song",
-              suggestedArtist: "Artist",
-            };
-      render(TrackMetadataModal, { props: { open: true, ...props } });
-      await fireEvent.input(await screen.findByLabelText("Title"), {
-        target: { value: "Keep my edits?" },
-      });
-      await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
-      );
-      expect(screen.getByLabelText("Title")).toHaveValue("Keep my edits?");
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-    },
-  );
 });

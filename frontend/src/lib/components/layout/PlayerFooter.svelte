@@ -1,19 +1,21 @@
 <script lang="ts">
-  import { Card } from "$lib/components/ui/card";
   import { Button } from "$lib/components/ui/button";
   import { trackStore } from "$lib/stores/trackStore";
   import type { AudioService } from "$lib/services/AudioService";
   import type { TimeRange } from "$lib/types";
-  import { updateEffectStats } from "$lib/utils/monitoredEffect";
   import Menu from "@lucide/svelte/icons/menu";
-  import { browser } from "$app/env";
   import CurrentTrackInfo from "$lib/components/layout/player/CurrentTrackInfo.svelte";
   import PlaybackControls from "$lib/components/layout/player/PlaybackControls.svelte";
   import ProgressControl from "$lib/components/layout/player/ProgressControl.svelte";
   import VolumeControl from "$lib/components/layout/player/VolumeControl.svelte";
-  import { subscribeToPlayerFooterStores } from "$lib/components/layout/player/playerFooterSubscriptions";
 
-  let { audioService }: { audioService?: AudioService } = $props();
+  let {
+    audioService,
+    onToggleMenu,
+  }: {
+    audioService?: AudioService;
+    onToggleMenu?: () => void;
+  } = $props();
   let progressValue = $state(0);
   let volumeValue = $state(1);
   let isPlaying = $state(false);
@@ -24,41 +26,23 @@
   let bufferedRanges = $state<TimeRange[]>([]);
 
   $effect(() => {
-    updateEffectStats("PlayerFooter_SubscriptionManager");
-    if (audioService) {
-      return subscribeToPlayerFooterStores(audioService, {
-        setIsPlaying: (value) => {
-          isPlaying = value;
-        },
-        setIsMuted: (value) => {
-          isMuted = value;
-        },
-        setCurrentTime: (value) => {
-          currentTime = value;
-          progressValue = value;
-        },
-        setDuration: (value) => {
-          duration = value;
-        },
-        setVolume: (value) => {
-          volumeValue = value;
-        },
-        setIsRepeat: (value) => {
-          isRepeat = value;
-        },
-        setBufferedRanges: (value) => {
-          bufferedRanges = value;
-        },
-      });
-    }
+    if (!audioService) return;
+    const unsubscribers = [
+      audioService.isPlayingStore.subscribe((value) => (isPlaying = value)),
+      audioService.isMutedStore.subscribe((value) => (isMuted = value)),
+      audioService.currentTimeStore.subscribe((value) => {
+        currentTime = value;
+        progressValue = value;
+      }),
+      audioService.durationStore.subscribe((value) => (duration = value)),
+      audioService.volumeStore.subscribe((value) => (volumeValue = value)),
+      audioService.isRepeatStore.subscribe((value) => (isRepeat = value)),
+      audioService.currentBufferedRangesStore.subscribe(
+        (value) => (bufferedRanges = value),
+      ),
+    ];
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
   });
-
-  function toggleMenu() {
-    if (browser) {
-      const event = new CustomEvent("toggle-sheet");
-      document.body.dispatchEvent(event);
-    }
-  }
 </script>
 
 <div
@@ -66,7 +50,7 @@
   class="bg-overlay sm700:h-[var(--footer-height-desktop)] fixed right-0 bottom-0 left-0 z-50 h-[var(--footer-height-mobile)] border-t"
   style="padding-bottom: var(--safe-area-inset-bottom); padding-left: var(--safe-area-inset-left); padding-right: var(--safe-area-inset-right);"
 >
-  <Card class="bg-overlay h-full rounded-none border-0 shadow-none">
+  <div class="bg-overlay text-card-foreground h-full">
     <div
       class="sm700:hidden flex h-[var(--footer-height-mobile)] flex-col gap-2 p-3"
     >
@@ -158,12 +142,12 @@
           variant="ghost"
           size="icon"
           class="icon-glow-effect desktop:hidden ml-2"
-          onclick={toggleMenu}
+          onclick={onToggleMenu}
           aria-label="Open menu"
         >
           <Menu class="h-5 w-5" />
         </Button>
       </div>
     </div>
-  </Card>
+  </div>
 </div>

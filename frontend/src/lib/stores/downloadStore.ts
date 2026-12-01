@@ -1,6 +1,6 @@
 import { writable } from "svelte/store";
 
-export type DownloadState =
+type DownloadState =
   | "idle"
   | "fetching_metadata"
   | "awaiting_review"
@@ -8,7 +8,7 @@ export type DownloadState =
   | "completed"
   | "failed";
 
-export interface DownloadStoreState {
+interface DownloadStoreState {
   state: DownloadState;
   error: string | null;
   url: string | null;

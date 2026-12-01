@@ -8,11 +8,11 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::process::Command;
-use tracing::{instrument::WithSubscriber, Instrument};
+use tracing::{Instrument, instrument::WithSubscriber};
 
 use super::{
-    diagnostics::{safe_failure, yt_dlp_output, DownloadJob},
-    worker::{run_download_inner, DownloadNaming, DownloadOptions},
+    diagnostics::{DownloadJob, safe_failure, yt_dlp_output},
+    worker::{DownloadNaming, DownloadOptions, run_download_inner},
 };
 
 fn test_mp3(path: &std::path::Path, title: &str) {
@@ -104,9 +104,11 @@ async fn unconfirmed_download_categories_are_inferred_after_registration_and_ren
     .unwrap();
     assert_eq!(path.file_name().unwrap(), "Artist - Song (cover).mp3");
     let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
-    assert!(!crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
+    assert!(
+        !crate::db::track_tags_finalized(&state, &track.id)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         track
             .tags
@@ -154,9 +156,11 @@ async fn confirmed_download_categories_follow_the_registered_rename() {
     .unwrap();
     assert_eq!(path.file_name().unwrap(), "Artist - Song (cover).mp3");
     let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
-    assert!(crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
+    assert!(
+        crate::db::track_tags_finalized(&state, &track.id)
+            .await
+            .unwrap()
+    );
     assert_eq!(track.tags[0].name, "ost");
 }
 
@@ -188,19 +192,23 @@ async fn confirmed_empty_categories_override_scanner_inference() {
     .unwrap();
     let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
     assert!(track.tags.is_empty());
-    assert!(crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
+    assert!(
+        crate::db::track_tags_finalized(&state, &track.id)
+            .await
+            .unwrap()
+    );
     {
         let mut conn = state.db.lock().unwrap();
         crate::db::init_db(&mut conn).unwrap();
     }
-    assert!(crate::db::get_track(&state, &track.id)
-        .await
-        .unwrap()
-        .unwrap()
-        .tags
-        .is_empty());
+    assert!(
+        crate::db::get_track(&state, &track.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -224,26 +232,30 @@ async fn direct_download_does_not_keep_ambiguous_scanner_tags() {
     .unwrap();
     let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
     assert!(track.tags.is_empty());
-    assert!(!crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
+    assert!(
+        !crate::db::track_tags_finalized(&state, &track.id)
+            .await
+            .unwrap()
+    );
     {
         let mut conn = state.db.lock().unwrap();
         crate::db::init_db(&mut conn).unwrap();
     }
-    assert!(crate::db::get_track(&state, &track.id)
-        .await
-        .unwrap()
-        .unwrap()
-        .tags
-        .is_empty());
+    assert!(
+        crate::db::get_track(&state, &track.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn direct_download_reinfers_categories_after_title_edit() {
     use axum::{
-        extract::{Path, State},
         Json,
+        extract::{Path, State},
     };
 
     let tmp = TempDir::new().unwrap();
@@ -264,9 +276,11 @@ async fn direct_download_reinfers_categories_after_title_edit() {
     .await
     .unwrap();
     let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
-    assert!(!crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
+    assert!(
+        !crate::db::track_tags_finalized(&state, &track.id)
+            .await
+            .unwrap()
+    );
     let update = crate::models::TrackUpdate {
         title: Some("Song (cover)".into()),
         artist: None,
@@ -304,9 +318,11 @@ async fn direct_download_reinfers_categories_after_title_edit() {
             .collect::<Vec<_>>(),
         ["cover"]
     );
-    assert!(!crate::db::track_tags_finalized(&state, &updated.id)
-        .await
-        .unwrap());
+    assert!(
+        !crate::db::track_tags_finalized(&state, &updated.id)
+            .await
+            .unwrap()
+    );
     crate::db::set_track_tags(&state, &updated.id, &[], false)
         .await
         .unwrap();
@@ -354,9 +370,11 @@ async fn confirm_without_categories_does_not_finalize_inferred_tags() {
     .await
     .unwrap();
     let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
-    assert!(!crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
+    assert!(
+        !crate::db::track_tags_finalized(&state, &track.id)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         track
             .tags
@@ -365,69 +383,6 @@ async fn confirm_without_categories_does_not_finalize_inferred_tags() {
             .collect::<Vec<_>>(),
         ["cover"]
     );
-}
-
-#[tokio::test]
-async fn duplicate_upload_keeps_confirmed_categories() {
-    use axum::{
-        body::Body,
-        http::{header, Request, StatusCode},
-    };
-    use tower::ServiceExt;
-
-    let tmp = TempDir::new().unwrap();
-    let state = crate::test_support::test_state(
-        tmp.path().join("data"),
-        rusqlite::Connection::open_in_memory().unwrap(),
-    );
-    let folder = state.music_dir.join("nested");
-    fs::create_dir_all(&folder).unwrap();
-    let original = folder.join("Artist - Song (cover).mp3");
-    test_mp3(&original, "Song (cover)");
-    crate::media::write_audio_tags(
-        &original,
-        &state.data_dir.join(".cache"),
-        "Song (cover)",
-        "Artist",
-    )
-    .await
-    .unwrap();
-    crate::scanner::scan_music_dir(state.clone()).await.unwrap();
-    let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
-    assert!(
-        crate::db::set_download_tags(&state, &track.id, &original, &[])
-            .await
-            .unwrap()
-    );
-
-    let boundary = "review-boundary";
-    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nSong (cover)\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"artist\"\r\n\r\nArtist\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"copy.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n").into_bytes();
-    body.extend(fs::read(&original).unwrap());
-    body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let response = crate::app::app(state.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/tracks/upload")
-                .header(
-                    header::CONTENT_TYPE,
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(crate::db::list_tracks(&state).await.unwrap().len(), 1);
-    let saved = crate::db::get_track(&state, &track.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(saved.tags.is_empty());
-    assert!(crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
 }
 
 #[tokio::test]
@@ -570,9 +525,11 @@ async fn duplicate_download_does_not_change_existing_track_categories() {
             .collect::<Vec<_>>(),
         ["ost"]
     );
-    assert!(!crate::db::track_tags_finalized(&state, &track.id)
-        .await
-        .unwrap());
+    assert!(
+        !crate::db::track_tags_finalized(&state, &track.id)
+            .await
+            .unwrap()
+    );
 }
 
 #[derive(Clone, Default)]

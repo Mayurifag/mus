@@ -4,7 +4,7 @@ use anyhow::Result;
 use reqwest::Url;
 use serde::Deserialize;
 
-use super::{normalize_text, normalized_query_title, search_term, USER_AGENT};
+use super::{USER_AGENT, normalize_text, normalized_query_title, search_term};
 use crate::models::{ArtworkSearchQuery, ArtworkSearchResult};
 
 #[derive(Deserialize)]
@@ -24,12 +24,6 @@ struct ITunesResult {
     collection_name: Option<String>,
     artist_name: Option<String>,
     artwork_url100: Option<String>,
-}
-
-pub(super) async fn search_itunes(query: &ArtworkSearchQuery) -> Result<Vec<ArtworkSearchResult>> {
-    let mut results = search_itunes_quick(query).await?;
-    results.extend(search_itunes_artist_catalog(query).await?);
-    Ok(results)
 }
 
 pub(super) async fn search_itunes_quick(

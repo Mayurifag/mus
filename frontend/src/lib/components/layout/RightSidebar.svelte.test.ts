@@ -57,7 +57,8 @@ describe("RightSidebar", () => {
       has_cover: false,
       cover_small_url: null,
       cover_original_url: null,
-      hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+      opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+      tags: [],
     };
 
     const mockTrack2: Track = {
@@ -70,7 +71,8 @@ describe("RightSidebar", () => {
       has_cover: false,
       cover_small_url: null,
       cover_original_url: null,
-      hls_url: "/api/v1/tracks/2/hls/index.m3u8",
+      opus_url: "/api/v1/tracks/2/opus-96k-v1.opus",
+      tags: [],
     };
 
     // Enable shuffle and set up play history with enough tracks
@@ -99,7 +101,8 @@ describe("RightSidebar", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
       },
       {
         id: "2",
@@ -111,7 +114,8 @@ describe("RightSidebar", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/2/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/2/opus-96k-v1.opus",
+        tags: [],
       },
     ];
 
@@ -139,7 +143,7 @@ describe("RightSidebar", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
         tags: [{ name: "right-version", display_name: "Right version" }],
       },
     ];
@@ -170,7 +174,7 @@ describe("RightSidebar", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
         tags: [],
       },
     ]);
@@ -192,7 +196,8 @@ describe("RightSidebar", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
       },
     ];
 
@@ -218,7 +223,8 @@ describe("RightSidebar", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
       },
     ];
 

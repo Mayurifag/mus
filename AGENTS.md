@@ -15,7 +15,7 @@
   for the intended commit; then verify the running production revision and health. A successful Watchtower trigger alone
   does not prove deployment succeeded.
 - Infrastructure changes belong in `~/Code/mayurifag.ru`; routine app-code releases do not require Ansible.
-- App-owned state (`mus.db`, covers, HLS, transient upload/download/rewrite files) lives under `/app_data/.cache`.
+- App-owned state (`mus.db`, covers, Opus streams, transient upload/download/rewrite files) lives under `/app_data/.cache`.
 - Production should mount `/app_data/.cache` as the single app-state volume; keep `/app_data/music` as the separate
   OpenCloud music mount.
 - Never create staging or replacement files inside mounted music folders.

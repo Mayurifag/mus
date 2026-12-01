@@ -1,10 +1,6 @@
 import type { AudioCut, Track } from "$lib/types";
 import { API_BASE_URL, PUBLIC_API_HOST } from "$lib/services/apiBase";
-import {
-  handleApiResponse,
-  ensureApiResponse,
-  createFormData,
-} from "$lib/utils/apiUtils";
+import { handleApiResponse, ensureApiResponse } from "$lib/utils/apiUtils";
 
 function createCoverUrl(url: string | null): string | null {
   return url ? `${PUBLIC_API_HOST}${url}` : null;
@@ -16,13 +12,9 @@ export function createTrackWithUrls(
   const track = trackData as Track;
   return {
     ...track,
-    tags: track.tags ?? [],
     cover_small_url: createCoverUrl(track.cover_small_url),
     cover_original_url: createCoverUrl(track.cover_original_url),
-    hls_url: `${PUBLIC_API_HOST}${track.hls_url}`,
-    opus_url: track.opus_url
-      ? `${PUBLIC_API_HOST}${track.opus_url}`
-      : undefined,
+    opus_url: `${PUBLIC_API_HOST}${track.opus_url}`,
   };
 }
 
@@ -33,9 +25,7 @@ export async function fetchTracks(
 ): Promise<Track[]> {
   const suffix = category ? `?category=${encodeURIComponent(category)}` : "";
   const response = await fetchFn(`${API_BASE_URL}/tracks${suffix}`);
-  const tracks = await handleApiResponse<Track[]>(response, {
-    context: "fetchTracks",
-  });
+  const tracks = await handleApiResponse<Track[]>(response, "fetchTracks");
   return tracks.map(createTrackWithUrls);
 }
 
@@ -55,7 +45,7 @@ export async function updateTrack(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(updateData),
   });
-  return handleApiResponse(response, { context: "updateTrack" });
+  return handleApiResponse(response, "updateTrack");
 }
 
 export async function fetchTrackCutInfo(
@@ -86,7 +76,7 @@ export async function fetchTrackCutPreview(
       signal,
     },
   );
-  await ensureApiResponse(response, { context: "fetchTrackCutPreview" });
+  await ensureApiResponse(response, "fetchTrackCutPreview");
   return response.blob();
 }
 
@@ -94,7 +84,7 @@ export async function deleteTrack(trackId: string): Promise<void> {
   const response = await fetch(`${API_BASE_URL}/tracks/${trackId}`, {
     method: "DELETE",
   });
-  await ensureApiResponse(response, { context: "deleteTrack" });
+  await ensureApiResponse(response, "deleteTrack");
 }
 
 export async function fetchErroredTracks(): Promise<Track[]> {
@@ -115,31 +105,5 @@ export async function requeueTrack(trackId: string): Promise<void> {
     `${API_BASE_URL}/errors/tracks/${trackId}/requeue`,
     { method: "POST" },
   );
-  await ensureApiResponse(response, { context: "requeueTrack" });
-}
-
-export async function uploadTrack(
-  file: File,
-  title: string,
-  artist: string,
-  artworkUrl?: string,
-): Promise<{ success: boolean; message: string }> {
-  const formData = createFormData({
-    file,
-    title,
-    artist,
-  });
-  if (artworkUrl) {
-    formData.append("artwork_url", artworkUrl);
-  }
-
-  const response = await fetch(`${API_BASE_URL}/tracks/upload`, {
-    method: "POST",
-    body: formData,
-  });
-
-  return handleApiResponse(response, {
-    logError: true,
-    context: "uploading track",
-  });
+  await ensureApiResponse(response, "requeueTrack");
 }

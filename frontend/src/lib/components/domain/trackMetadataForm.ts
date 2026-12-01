@@ -1,8 +1,6 @@
 import type { AudioCut, Track } from "$lib/types";
 import { parseArtists } from "$lib/utils/formatters";
 
-export type TrackMetadataMode = "edit" | "create";
-
 export type ArtistRow = {
   id: number;
   value: string;
@@ -123,34 +121,6 @@ export function previewFilename(
   const artistNames = parseArtists(formatArtistString(artists)).join(", ");
   const extension = sourceFilename.match(/\.([^.]+)$/)?.[1] ?? "mp3";
   return `${sanitizeFilenamePart(artistNames)} - ${sanitizeFilenamePart(title)}.${extension}`;
-}
-
-export function displayedFilename(
-  mode: TrackMetadataMode,
-  renameFile: boolean,
-  generatedFilename: string,
-  track?: Track,
-): string {
-  if (mode === "create") return generatedFilename;
-  return renameFile ? generatedFilename : track?.filename || "";
-}
-
-export function isTrackMetadataFormValid({
-  mode,
-  title,
-  primaryArtist,
-  renameFile,
-  filenameTooLong,
-}: {
-  mode: TrackMetadataMode;
-  title: string;
-  primaryArtist?: string;
-  renameFile: boolean;
-  filenameTooLong: boolean;
-}): boolean {
-  const filenameValid =
-    mode === "edit" ? !renameFile || !filenameTooLong : !filenameTooLong;
-  return title.trim().length > 0 && !!primaryArtist?.trim() && filenameValid;
 }
 
 export function buildTrackUpdatePayload({

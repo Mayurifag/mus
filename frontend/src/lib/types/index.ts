@@ -9,12 +9,11 @@ export interface Track {
   cover_small_url: string | null;
   cover_original_url: string | null;
   cover_thumbhash?: string;
-  hls_url: string;
-  opus_url?: string;
-  tags?: TrackTag[];
+  opus_url: string;
+  tags: TrackTag[];
 }
 
-export interface TrackTag {
+interface TrackTag {
   name: string;
   display_name: string;
 }

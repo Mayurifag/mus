@@ -9,20 +9,23 @@ import {
 let sources: EventSource[];
 
 beforeEach(() => {
-  vi.useFakeTimers();
   sources = [];
   vi.stubGlobal(
     "EventSource",
-    vi.fn(function () {
-      const source = {
-        close: vi.fn(),
-        onopen: null,
-        onmessage: null,
-        onerror: null,
-      } as unknown as EventSource;
-      sources.push(source);
-      return source;
-    }),
+    Object.assign(
+      vi.fn(function () {
+        const source = {
+          readyState: 0,
+          close: vi.fn(),
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+        } as unknown as EventSource;
+        sources.push(source);
+        return source;
+      }),
+      { CLOSED: 2 },
+    ),
   );
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -39,7 +42,8 @@ describe("track event connection", () => {
   it("reports connection state and forwards parsed events", () => {
     const onMessage = vi.fn();
     const onOpen = vi.fn();
-    const source = connectTrackUpdateEvents(onMessage, onOpen);
+    connectTrackUpdateEvents(onMessage, onOpen);
+    const source = sources[0];
     expect(get(trackUpdatesConnectionStatus)).toBe("connecting");
     source.onopen?.call(source, new Event("open"));
     expect(get(trackUpdatesConnectionStatus)).toBe("connected");
@@ -53,42 +57,34 @@ describe("track event connection", () => {
     expect(onMessage).toHaveBeenCalledWith({ action_key: "track_added" });
   });
 
-  it("reconnects once after an error and closes the old source", () => {
-    const source = connectTrackUpdateEvents(vi.fn());
-    source.onerror?.call(source, new Event("error"));
+  it("lets EventSource reconnect and closes it on cleanup", () => {
+    vi.useFakeTimers();
+    connectTrackUpdateEvents(vi.fn());
+    const source = sources[0];
     source.onerror?.call(source, new Event("error"));
     expect(get(trackUpdatesConnectionStatus)).toBe("reconnecting");
     vi.advanceTimersByTime(5000);
-    expect(sources).toHaveLength(2);
-    expect(source.close).toHaveBeenCalledOnce();
-  });
-
-  it("cancels reconnection when the connection is closed", () => {
-    const source = connectTrackUpdateEvents(vi.fn());
-    source.onerror?.call(source, new Event("error"));
-    closeTrackUpdateEvents(source);
-    vi.advanceTimersByTime(5000);
     expect(sources).toHaveLength(1);
+    source.onopen?.call(source, new Event("open"));
+    expect(get(trackUpdatesConnectionStatus)).toBe("connected");
+    closeTrackUpdateEvents();
+    expect(source.close).toHaveBeenCalledOnce();
     expect(get(trackUpdatesConnectionStatus)).toBe("disconnected");
   });
 
-  it("closes the active connection when cleanup receives the original source after reconnecting", () => {
-    const source = connectTrackUpdateEvents(vi.fn());
-    source.onerror?.call(source, new Event("error"));
-    vi.advanceTimersByTime(5000);
-    closeTrackUpdateEvents(source);
-    expect(sources[1].close).toHaveBeenCalledOnce();
-    sources[1].onerror?.call(sources[1], new Event("error"));
+  it("reopens a terminally closed stream unless the layout unmounts", () => {
+    vi.useFakeTimers();
+    connectTrackUpdateEvents(vi.fn());
+    const fail = (source: EventSource) => {
+      Object.assign(source, { readyState: EventSource.CLOSED });
+      source.onerror?.call(source, new Event("error"));
+    };
+    fail(sources[0]);
     vi.advanceTimersByTime(5000);
     expect(sources).toHaveLength(2);
-  });
-
-  it("cancels the fallback reconnect when EventSource reconnects itself", () => {
-    const source = connectTrackUpdateEvents(vi.fn());
-    source.onerror?.call(source, new Event("error"));
-    source.onopen?.call(source, new Event("open"));
+    fail(sources[1]);
+    closeTrackUpdateEvents();
     vi.advanceTimersByTime(5000);
-    expect(sources).toHaveLength(1);
-    expect(get(trackUpdatesConnectionStatus)).toBe("connected");
+    expect(sources).toHaveLength(2);
   });
 });

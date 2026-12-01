@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29.0
 
-FROM node:26.13.1-alpine3.24 AS frontend-builder
+FROM node:26.14.0-alpine3.24 AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 ENV VITE_INTERNAL_API_HOST=""
@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci --no-fund --prefer-offline
 COPY frontend/ ./
 RUN npm run build
 
-FROM rust:1.100.0-alpine3.24 AS backend-builder
+FROM rust:1.100.1-alpine3.24 AS backend-builder
 WORKDIR /app/backend
 RUN apk add --no-cache build-base
 COPY backend/Cargo.toml backend/Cargo.lock ./

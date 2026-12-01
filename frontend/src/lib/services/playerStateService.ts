@@ -2,24 +2,13 @@ import { trackStore } from "$lib/stores/trackStore";
 import { sendPlayerStateBeacon } from "$lib/services/playerClient";
 import type { AudioService } from "$lib/services/AudioService";
 import type { PlayerState, Track } from "$lib/types";
-
-export const defaultPlayerState: PlayerState = {
-  current_track_id: null,
-  progress_seconds: 0.0,
-  volume_level: 1.0,
-  is_muted: false,
-  is_playing: false,
-  is_shuffle: false,
-  is_repeat: false,
-};
+import { get } from "svelte/store";
 
 export function restorePlayerState(
-  audioService: AudioService | undefined,
+  audioService: AudioService,
   tracks: Track[],
   playerState: PlayerState,
 ): string | null {
-  if (!audioService) return null;
-
   const {
     current_track_id,
     progress_seconds,
@@ -55,19 +44,19 @@ export function restorePlayerState(
 }
 
 export function savePlayerState(
-  audioService: AudioService | undefined,
+  audioService: AudioService,
   currentTrack: Track | null,
   isShuffle: boolean,
 ): void {
-  if (!currentTrack || !audioService) return;
+  if (!currentTrack) return;
 
   sendPlayerStateBeacon({
     current_track_id: currentTrack.id,
-    progress_seconds: audioService.currentTime,
-    volume_level: audioService.volume,
-    is_muted: audioService.isMuted,
-    is_playing: audioService.isPlaying,
+    progress_seconds: get(audioService.currentTimeStore),
+    volume_level: get(audioService.volumeStore),
+    is_muted: get(audioService.isMutedStore),
+    is_playing: get(audioService.isPlayingStore),
     is_shuffle: isShuffle,
-    is_repeat: audioService.isRepeat,
+    is_repeat: get(audioService.isRepeatStore),
   });
 }

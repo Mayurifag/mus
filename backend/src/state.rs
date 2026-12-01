@@ -5,7 +5,7 @@ use std::{
 };
 
 use rusqlite::Connection;
-use tokio::sync::{broadcast, Mutex as AsyncMutex, OwnedMutexGuard, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, broadcast};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::models::MusEvent;

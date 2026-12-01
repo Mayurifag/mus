@@ -4,7 +4,7 @@ vi.mock("$app/env", () => ({ version: "test" }));
 vi.mock("$app/manifest", () => ({
   immutable: [
     { path: "/_app/immutable/chunks/app.hash.js" },
-    { path: "/_app/immutable/chunks/hls-playback.hash.js" },
+    { path: "/_app/immutable/chunks/vendor.hash.js" },
   ],
   assets: [],
   prerendered: [],
@@ -62,10 +62,11 @@ function dispatch(type: string, request = new Request("https://mus.test/")) {
 }
 
 describe("service worker cache lifecycle", () => {
-  it("precaches app assets without downloading the HLS playback chunk", async () => {
+  it("precaches all immutable app assets", async () => {
     await dispatch("install").done();
     expect(cache.addAll).toHaveBeenCalledExactlyOnceWith([
       "/_app/immutable/chunks/app.hash.js",
+      "/_app/immutable/chunks/vendor.hash.js",
     ]);
   });
 

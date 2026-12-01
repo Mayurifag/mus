@@ -22,43 +22,33 @@
     restorePlayerState,
     savePlayerState,
   } from "$lib/services/playerStateService";
-  import { updateEffectStats } from "$lib/utils/monitoredEffect";
-  import * as Sheet from "$lib/components/ui/sheet";
-  import { browser } from "$app/env";
-  import { Toaster } from "$lib/components/ui/sonner";
+  import { Dialog as Sheet } from "bits-ui";
+  import { Toaster } from "svelte-sonner";
 
-  // Touch handling for swipe gestures
   let startX = $state<number | null>(null);
   let startY = $state<number | null>(null);
-  const SWIPE_THRESHOLD = 50; // Minimum distance for swipe
-  const EDGE_THRESHOLD = 30; // Distance from edge to detect edge swipe
+  const SWIPE_THRESHOLD = 50;
+  const EDGE_THRESHOLD = 30;
 
   let { children }: { children: Snippet } = $props();
 
   let audio: HTMLAudioElement;
-  let audioService = $state<AudioService | undefined>(undefined);
   let streamPreloader = $state<StreamPreloadService | undefined>(undefined);
-  let eventSource = $state<EventSource | null>(null);
   let sheetOpen = $state(false);
   let isPlaying = $state(false);
   let lastCurrentTrack: Track | null = null;
   let lastPlayRequestId = 0;
 
-  function initializeAudioService() {
-    if (audio) {
-      audioService = new AudioService(audio);
-      streamPreloader = new StreamPreloadService(audioService.supportsOpus);
-      audioServiceStore.set(audioService);
-    }
+  function initializeAudioService(): AudioService {
+    const audioService = new AudioService(audio);
+    streamPreloader = new StreamPreloadService();
+    audioServiceStore.set(audioService);
+    return audioService;
   }
 
   function setupEventListeners() {
-    eventSource = initEventHandlerService();
-
-    if (browser) {
-      document.body.addEventListener("toggle-sheet", handleToggleMenu);
-      document.addEventListener("visibilitychange", handleVisibilityChange);
-    }
+    initEventHandlerService();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
   }
 
   onMount(() => {
@@ -71,7 +61,7 @@
       .then(([tracks, playerState]) => {
         if (!mounted) return;
         trackStore.setTracks(tracks);
-        initializeAudioService();
+        const audioService = initializeAudioService();
         const restoredTrackId = restorePlayerState(
           audioService,
           tracks,
@@ -94,30 +84,22 @@
     };
   });
 
-  // Clean up event source on component destroy
   onDestroy(() => {
-    if (eventSource) {
-      closeTrackUpdateEvents(eventSource);
-    }
+    closeTrackUpdateEvents();
 
-    // Clean up AudioService
+    const audioService = $audioServiceStore;
     if (audioService) {
       audioService.destroy();
       audioServiceStore.set(undefined);
     }
 
     streamPreloader?.destroy();
-
-    // Remove event listeners - only in browser
-    if (browser && document) {
-      document.body.removeEventListener("toggle-sheet", handleToggleMenu);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    }
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
   });
 
-  // Handle visibility change events
   function handleVisibilityChange() {
-    if (document.visibilityState === "hidden") {
+    const audioService = $audioServiceStore;
+    if (document.visibilityState === "hidden" && audioService) {
       savePlayerState(
         audioService,
         $trackStore.currentTrack,
@@ -127,7 +109,7 @@
   }
 
   $effect(() => {
-    updateEffectStats("Layout_PlaybackStateSubscription");
+    const audioService = $audioServiceStore;
     if (!audioService) return;
 
     let wasPlaying = false;
@@ -145,9 +127,8 @@
     });
   });
 
-  // TODO: maybe we should do that inside audio service idk
   $effect(() => {
-    updateEffectStats("Layout_TrackChangeHandler");
+    const audioService = $audioServiceStore;
     if (audioService && $trackStore.currentTrack !== lastCurrentTrack) {
       const shouldAutoPlay =
         isPlaying || $trackStore.playRequestId !== lastPlayRequestId;
@@ -173,14 +154,13 @@
   }
 
   $effect(() => {
-    updateEffectStats("Layout_StreamPreloadHandler");
     updateStreamPreload(
       isPlaying && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
     );
   });
 
   $effect(() => {
-    updateEffectStats("Layout_PeriodicStateSave");
+    const audioService = $audioServiceStore;
     if ($trackStore.currentTrack && audioService && isPlaying) {
       const interval = setInterval(() => {
         savePlayerState(
@@ -193,10 +173,6 @@
     }
   });
 
-  function handleToggleMenu() {
-    sheetOpen = !sheetOpen;
-  }
-
   function handleTouchStart(event: TouchEvent) {
     if (window.innerWidth >= 1000) return;
     startX = event.touches[0].clientX;
@@ -204,35 +180,29 @@
   }
 
   function handleTouchEnd(event: TouchEvent) {
-    if (window.innerWidth >= 1000 || !startX || !startY) return;
+    if (window.innerWidth >= 1000 || startX === null || startY === null) return;
 
+    const touchStartX = startX;
     const deltaX = event.changedTouches[0].clientX - startX;
     const deltaY = Math.abs(event.changedTouches[0].clientY - startY);
-
-    const cleanup = () => {
-      startX = null;
-      startY = null;
-    };
+    startX = null;
+    startY = null;
 
     if (Math.abs(deltaX) < SWIPE_THRESHOLD || deltaY > Math.abs(deltaX)) {
-      return cleanup();
+      return;
     }
 
-    // Open sidebar: swipe from right edge to left when closed
     if (
       deltaX < -SWIPE_THRESHOLD &&
-      startX > window.innerWidth - EDGE_THRESHOLD &&
+      touchStartX > window.innerWidth - EDGE_THRESHOLD &&
       !sheetOpen
     ) {
       sheetOpen = true;
     }
-
-    cleanup();
   }
 </script>
 
 <Sheet.Root bind:open={sheetOpen}>
-  <!-- Main content area that uses full viewport scrolling -->
   <main
     class="desktop:pr-64 sm700:pb-[calc(var(--footer-height-desktop)+1rem)] min-h-screen overflow-x-clip pr-0 pb-[calc(var(--footer-height-mobile)+1rem)]"
     style="overscroll-behavior-y: contain; padding-top: var(--safe-area-inset-top);"
@@ -244,10 +214,25 @@
     </div>
   </main>
 
-  <Toaster position="top-right" />
+  <Toaster
+    position="top-right"
+    theme="dark"
+    class="toaster group"
+    duration={4000}
+    toastOptions={{
+      classes: {
+        toast:
+          "group toast group-[.toaster]:bg-background group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg",
+        description: "group-[.toast]:text-muted-foreground",
+        actionButton:
+          "group-[.toast]:bg-primary group-[.toast]:text-primary-foreground",
+        cancelButton:
+          "group-[.toast]:bg-muted group-[.toast]:text-muted-foreground",
+      },
+    }}
+  />
   <DownloadReviewModal />
 
-  <!-- Desktop Sidebar - positioned fixed on the right -->
   <aside
     class="desktop:block fixed top-0 right-0 bottom-[var(--footer-height-desktop)] hidden w-64"
     style="padding-top: var(--safe-area-inset-top); padding-right: var(--safe-area-inset-right);"
@@ -255,13 +240,22 @@
     <RightSidebar />
   </aside>
 
-  <!-- Mobile Sidebar Sheet -->
-  <Sheet.Content side="right" class="w-64 px-6 py-4">
-    <RightSidebar />
-  </Sheet.Content>
+  <Sheet.Portal>
+    <Sheet.Overlay
+      class="bg-background/80 fixed inset-0 z-50 backdrop-blur-sm"
+    />
+    <Sheet.Content
+      aria-label="Library menu"
+      class="bg-background fixed inset-y-0 right-0 z-50 h-full w-64 gap-4 border-l px-6 py-4 shadow-lg sm:max-w-sm"
+    >
+      <RightSidebar />
+    </Sheet.Content>
+  </Sheet.Portal>
 
-  <!-- Fixed Player Footer -->
-  <PlayerFooter audioService={$audioServiceStore} />
+  <PlayerFooter
+    audioService={$audioServiceStore}
+    onToggleMenu={() => (sheetOpen = !sheetOpen)}
+  />
 
   <audio
     bind:this={audio}

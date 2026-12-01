@@ -3,7 +3,6 @@ import { initEventHandlerService, handleMusEvent } from "./eventHandlerService";
 import * as apiClient from "./trackClient";
 import { connectTrackUpdateEvents } from "./trackEventsClient";
 import { trackStore } from "$lib/stores/trackStore";
-import { recentEventsStore } from "$lib/stores/recentEventsStore";
 import { downloadStore } from "$lib/stores/downloadStore";
 import { ytDlpVersionStore } from "$lib/stores/systemStore";
 import type { MusEvent, Track } from "$lib/types";
@@ -22,12 +21,6 @@ vi.mock("$lib/stores/trackStore", () => ({
     updateTrack: vi.fn(),
     deleteTrack: vi.fn(),
     setTracks: vi.fn(),
-  },
-}));
-
-vi.mock("$lib/stores/recentEventsStore", () => ({
-  recentEventsStore: {
-    addEvent: vi.fn(),
   },
 }));
 
@@ -90,7 +83,6 @@ describe("eventHandlerService", () => {
       handleMusEvent(payload);
 
       expect(toast.success).toHaveBeenCalledWith("Test message");
-      expect(recentEventsStore.addEvent).toHaveBeenCalledWith(payload);
     });
 
     it("should default to info level when message_level is null", async () => {
@@ -106,33 +98,6 @@ describe("eventHandlerService", () => {
       handleMusEvent(payload);
 
       expect(toast.info).toHaveBeenCalledWith("Test message");
-      expect(recentEventsStore.addEvent).toHaveBeenCalledWith(payload);
-    });
-
-    it("should not add silent track_updated to recent events store", () => {
-      const payload: MusEvent = {
-        message_to_show: null,
-        message_level: null,
-        action_key: "track_updated",
-        action_payload: null,
-      };
-
-      handleMusEvent(payload);
-
-      expect(recentEventsStore.addEvent).not.toHaveBeenCalled();
-    });
-
-    it("should add track_updated with message to recent events store", () => {
-      const payload: MusEvent = {
-        message_to_show: "Moved track 'Test'",
-        message_level: "info",
-        action_key: "track_updated",
-        action_payload: null,
-      };
-
-      handleMusEvent(payload);
-
-      expect(recentEventsStore.addEvent).toHaveBeenCalledWith(payload);
     });
 
     it("should handle download_completed event", async () => {
@@ -146,7 +111,8 @@ describe("eventHandlerService", () => {
           has_cover: false,
           cover_small_url: null,
           cover_original_url: null,
-          hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+          opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+          tags: [],
           updated_at: 1,
         },
       ];
@@ -160,7 +126,6 @@ describe("eventHandlerService", () => {
 
       handleMusEvent(payload);
 
-      expect(recentEventsStore.addEvent).toHaveBeenCalledWith(payload);
       expect(downloadStore.setCompleted).toHaveBeenCalled();
       await vi.waitFor(() => {
         expect(trackStore.setTracks).toHaveBeenCalledWith(tracks);
@@ -177,7 +142,8 @@ describe("eventHandlerService", () => {
         has_cover: true,
         cover_small_url: "/api/v1/tracks/1/covers/small.webp",
         cover_original_url: "/api/v1/tracks/1/covers/original.webp",
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
         updated_at: 1,
       };
 
@@ -194,7 +160,8 @@ describe("eventHandlerService", () => {
         ...trackData,
         cover_small_url: "/api/v1/tracks/1/covers/small.webp",
         cover_original_url: "/api/v1/tracks/1/covers/original.webp",
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
       });
     });
 
@@ -208,7 +175,8 @@ describe("eventHandlerService", () => {
         has_cover: false,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
         updated_at: 2,
       };
 
@@ -225,7 +193,8 @@ describe("eventHandlerService", () => {
         ...trackData,
         cover_small_url: null,
         cover_original_url: null,
-        hls_url: "/api/v1/tracks/1/hls/index.m3u8",
+        opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+        tags: [],
       });
       expect(apiClient.fetchTracks).not.toHaveBeenCalled();
       expect(trackStore.setTracks).not.toHaveBeenCalled();
@@ -311,14 +280,10 @@ describe("eventHandlerService", () => {
   });
 
   describe("initEventHandlerService", () => {
-    it("should initialize the event source and return it", async () => {
-      const mockEventSource = { close: vi.fn() };
-      vi.mocked(connectTrackUpdateEvents).mockReturnValue(
-        mockEventSource as unknown as EventSource,
-      );
+    it("should initialize the event source", async () => {
       vi.mocked(apiClient.fetchTracks).mockResolvedValue([]);
 
-      const result = initEventHandlerService();
+      initEventHandlerService();
 
       expect(connectTrackUpdateEvents).toHaveBeenCalledWith(
         expect.any(Function),
@@ -329,7 +294,6 @@ describe("eventHandlerService", () => {
       await vi.waitFor(() => {
         expect(trackStore.setTracks).toHaveBeenCalledWith([]);
       });
-      expect(result).toBe(mockEventSource);
     });
   });
 });

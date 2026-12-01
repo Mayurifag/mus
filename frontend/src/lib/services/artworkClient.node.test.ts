@@ -1,9 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  searchArtwork,
-  searchArtworkStream,
-  preloadArtworkSearch,
-} from "./artworkClient";
+import { searchArtworkStream, preloadArtworkSearch } from "./artworkClient";
 import type { ArtworkSearchResult } from "$lib/types";
 
 const artwork: ArtworkSearchResult = {
@@ -23,10 +19,14 @@ describe("artwork client", () => {
   it("does not reuse another query's cache when a title or artist contains a pipe", async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify([artwork])))
+      .mockResolvedValueOnce(new Response(`${JSON.stringify([artwork])}\n`))
       .mockResolvedValueOnce(new Response("[]\n"));
     vi.stubGlobal("fetch", fetchMock);
-    await searchArtwork({ title: "Pipe|Title", artist: "Artist" });
+    await searchArtworkStream({
+      title: "Pipe|Title",
+      artist: "Artist",
+      onResults: vi.fn(),
+    });
     await searchArtworkStream({
       title: "Pipe",
       artist: "Title|Artist",
@@ -67,10 +67,10 @@ describe("artwork client", () => {
     const query = { title: "cached artwork", artist: "Artist" };
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify([artwork])))
+      .mockResolvedValueOnce(new Response(`${JSON.stringify([artwork])}\n`))
       .mockResolvedValueOnce(new Response("[]\n"));
     vi.stubGlobal("fetch", fetchMock);
-    await searchArtwork(query);
+    await searchArtworkStream({ ...query, onResults: vi.fn() });
     const cancel = preloadArtworkSearch(query);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     cancel();

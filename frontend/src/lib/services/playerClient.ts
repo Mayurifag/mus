@@ -1,6 +1,6 @@
 import type { PlayerState } from "$lib/types";
 import { API_BASE_URL } from "./apiBase";
-import { handleApiResponse, safeApiCall } from "$lib/utils/apiUtils";
+import { handleApiResponse } from "$lib/utils/apiUtils";
 
 export async function fetchPlayerState(
   fetchFn: typeof fetch = fetch,
@@ -14,15 +14,14 @@ export async function fetchPlayerState(
     is_shuffle: false,
     is_repeat: false,
   };
-  const result = await safeApiCall(
-    async () => {
-      const response = await fetchFn(`${API_BASE_URL}/player/state`);
-      if (response.status === 404) return defaultState;
-      return handleApiResponse<PlayerState>(response);
-    },
-    { context: "fetchPlayerState" },
-  );
-  return result ?? defaultState;
+  try {
+    const response = await fetchFn(`${API_BASE_URL}/player/state`);
+    if (response.status === 404) return defaultState;
+    return await handleApiResponse<PlayerState>(response);
+  } catch (error) {
+    console.error("Error in fetchPlayerState:", error);
+    return defaultState;
+  }
 }
 
 export function sendPlayerStateBeacon(state: PlayerState): void {

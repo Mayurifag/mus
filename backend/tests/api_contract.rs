@@ -7,14 +7,14 @@ use std::{
 };
 
 use axum::{
-    body::{to_bytes, Body},
-    http::{header, Method, Request, StatusCode},
     Router,
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
 };
 use flate2::read::GzDecoder;
-use mus_backend::{app::app, state::AppState};
-use rusqlite::{params, Connection};
-use serde_json::{json, Value};
+use mus_backend::{app::app, models::MusEvent, state::AppState};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -126,16 +126,6 @@ async fn body_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
 
-async fn body_text(response: axum::response::Response) -> String {
-    String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap()
-}
-
 async fn gzip_body(response: axum::response::Response) -> Vec<u8> {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let mut decoded = Vec::new();
@@ -165,10 +155,12 @@ async fn gzip_compresses_track_data_without_changing_it() {
 
     let compressed = app.get_with_gzip("/api/v1/tracks").await;
     assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
-    assert!(compressed.headers()[header::VARY]
-        .to_str()
-        .unwrap()
-        .contains("accept-encoding"));
+    assert!(
+        compressed.headers()[header::VARY]
+            .to_str()
+            .unwrap()
+            .contains("accept-encoding")
+    );
     let decoded: Value = serde_json::from_slice(&gzip_body(compressed).await).unwrap();
     assert_eq!(decoded, expected);
 }
@@ -262,14 +254,9 @@ async fn file_responses_honor_range_and_conditional_requests() {
         true,
         "COMPLETE",
     );
-    let generation = "gen-abcdefghijklmnopqrstuv";
-    let hls = test_app
-        .state
-        .data_dir
-        .join(format!(".cache/hls/{id}/v2/{generation}"));
-    fs::create_dir_all(&hls).unwrap();
-    let init = hls_media_name("init.mp4", b"0123456789");
-    fs::write(hls.join(&init), b"0123456789").unwrap();
+    let opus = test_app.state.data_dir.join(format!(".cache/opus/{id}"));
+    fs::create_dir_all(&opus).unwrap();
+    fs::write(opus.join("opus-96k-v1.opus"), b"0123456789").unwrap();
     fs::write(
         test_app.state.covers_dir.join(format!("{id}_small.webp")),
         b"0123456789",
@@ -277,7 +264,7 @@ async fn file_responses_honor_range_and_conditional_requests() {
     .unwrap();
     for (path, validator, condition) in [
         (
-            format!("/api/v1/tracks/{id}/hls/v2/{generation}/{init}"),
+            format!("/api/v1/tracks/{id}/opus-96k-v1.opus"),
             header::ETAG,
             header::IF_NONE_MATCH,
         ),
@@ -323,97 +310,6 @@ async fn file_responses_honor_range_and_conditional_requests() {
 }
 
 #[tokio::test]
-async fn uploads_larger_than_axums_default_limit_reach_field_validation() {
-    let app = TestApp::new();
-    let boundary = "mus-large-upload";
-    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.mp3\"\r\n\r\n").into_bytes();
-    body.resize(body.len() + 3 * 1024 * 1024, b'a');
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let response = app
-        .router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/tracks/upload")
-                .header(
-                    header::CONTENT_TYPE,
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body_json(response).await,
-        json!({"detail": "Missing title"})
-    );
-    assert!(fs::read_dir(app.state.data_dir.join(".cache"))
-        .unwrap()
-        .all(|entry| !entry.unwrap().path().is_file()));
-}
-
-#[tokio::test]
-async fn malformed_multipart_is_a_client_error() {
-    let app = TestApp::new();
-    let response = app
-        .router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/tracks/upload")
-                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=mus")
-                .body(Body::from(
-                    "--mus\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nunfinished",
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn successful_upload_announces_the_registered_track() {
-    let app = TestApp::new();
-    let source = app._tmp.path().join("upload.wav");
-    write_silent_wav(&source);
-    let boundary = "mus-upload-event";
-    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nSong\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"artist\"\r\n\r\nArtist\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.wav\"\r\n\r\n").into_bytes();
-    body.extend_from_slice(&fs::read(source).unwrap());
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let mut events = app.state.events.subscribe();
-    let response = app
-        .router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/tracks/upload")
-                .header(
-                    header::CONTENT_TYPE,
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let event = events.try_recv().unwrap();
-    assert_eq!(event.action_key.as_deref(), Some("track_added"));
-    let track = mus_backend::db::list_tracks(&app.state)
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(event.action_payload.unwrap()["id"], track.id);
-}
-
-#[tokio::test]
 async fn lagged_event_streams_close_so_reconnection_can_refresh_the_library() {
     let app = TestApp::new();
     let response = app
@@ -431,13 +327,15 @@ async fn lagged_event_streams_close_so_reconnection_can_refresh_the_library() {
             .unwrap();
     }
     let mut stream = response.into_body().into_data_stream();
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        futures_util::StreamExt::next(&mut stream),
-    )
-    .await
-    .unwrap()
-    .is_none());
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            futures_util::StreamExt::next(&mut stream),
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
 }
 
 #[tokio::test]
@@ -495,14 +393,16 @@ async fn shutdown_closes_event_streams_and_drains_queued_edits() {
 }
 
 #[tokio::test]
-async fn gzip_skips_event_streams_and_hls() {
+async fn gzip_skips_event_and_audio_streams() {
     let app = TestApp::new();
     let events = app.get_with_gzip("/api/v1/events/track-updates").await;
     assert!(!events.headers().contains_key(header::CONTENT_ENCODING));
-    assert!(events.headers()[header::CONTENT_TYPE]
-        .to_str()
-        .unwrap()
-        .starts_with("text/event-stream"));
+    assert!(
+        events.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
 
     let source = app.state.music_dir.join("song.mp3");
     fs::write(&source, b"audio").unwrap();
@@ -515,32 +415,19 @@ async fn gzip_skips_event_streams_and_hls() {
         false,
         "COMPLETE",
     );
-    let hls_root = app.state.data_dir.join(format!(".cache/hls/{id}/v2"));
-    let generation = "gen-abcdefghijklmnopqrstuv";
-    let hls_dir = hls_root.join(generation);
-    fs::create_dir_all(&hls_dir).unwrap();
-    fs::write(hls_root.join("current"), generation).unwrap();
     let audio = b"audio data".repeat(10);
-    let init = hls_media_name("init.mp4", &audio);
-    let segment = hls_media_name("segment-00000.m4s", &audio);
-    fs::write(hls_dir.join(&init), &audio).unwrap();
-    fs::write(hls_dir.join(&segment), &audio).unwrap();
-    let playlist = format!("#EXTM3U\n#EXT-X-MAP:URI=\"{generation}/{init}\"\n#EXTINF:6,\n{generation}/{segment}\n#EXT-X-ENDLIST\n");
-    fs::write(hls_dir.join("index.m3u8"), &playlist).unwrap();
-    for (file, body) in [
-        (format!("{generation}/{init}"), audio.as_slice()),
-        ("index.m3u8".into(), playlist.as_bytes()),
-    ] {
-        let response = app
-            .get_with_gzip(&format!("/api/v1/tracks/{id}/hls/v2/{file}"))
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
-        assert_eq!(
-            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-            body
-        );
-    }
+    let opus_dir = app.state.data_dir.join(format!(".cache/opus/{id}"));
+    fs::create_dir_all(&opus_dir).unwrap();
+    fs::write(opus_dir.join("opus-96k-v1.opus"), &audio).unwrap();
+    let response = app
+        .get_with_gzip(&format!("/api/v1/tracks/{id}/opus-96k-v1.opus"))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(
+        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        audio
+    );
 }
 
 #[tokio::test]
@@ -675,10 +562,12 @@ async fn cors_preflight_does_not_allow_unknown_origin() {
         .await
         .unwrap();
 
-    assert!(response
-        .headers()
-        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-        .is_none());
+    assert!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -715,10 +604,6 @@ async fn tracks_list_contract() {
     assert_eq!(
         body[0]["cover_original_url"],
         format!("/api/v1/tracks/{TRACK_ID}/covers/original.webp")
-    );
-    assert_eq!(
-        body[0]["hls_url"],
-        format!("/api/v1/tracks/{TRACK_ID}/hls/v2/index.m3u8")
     );
     assert_eq!(
         body[0]["opus_url"],
@@ -840,9 +725,11 @@ async fn patch_can_update_only_tags() {
             )
             .unwrap();
         if count == 5 {
-            assert!(mus_backend::db::track_tags_finalized(&app.state, TRACK_ID)
-                .await
-                .unwrap());
+            assert!(
+                mus_backend::db::track_tags_finalized(&app.state, TRACK_ID)
+                    .await
+                    .unwrap()
+            );
             {
                 let mut conn = app.state.db.lock().unwrap();
                 mus_backend::db::init_db(&mut conn).unwrap();
@@ -900,12 +787,14 @@ async fn patch_finalizes_an_explicit_empty_category_selection() {
         let mut conn = app.state.db.lock().unwrap();
         mus_backend::db::init_db(&mut conn).unwrap();
     }
-    assert!(mus_backend::db::get_track(&app.state, TRACK_ID)
-        .await
-        .unwrap()
-        .unwrap()
-        .tags
-        .is_empty());
+    assert!(
+        mus_backend::db::get_track(&app.state, TRACK_ID)
+            .await
+            .unwrap()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -1135,10 +1024,12 @@ async fn duplicate_producing_metadata_edits_preserve_the_original_file_and_libra
         fs::metadata(&first_path).unwrap().modified().unwrap(),
         original_mtime
     );
-    assert!(event.action_payload.unwrap()["error"]
-        .as_str()
-        .unwrap()
-        .contains("duplicate"));
+    assert!(
+        event.action_payload.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate")
+    );
     mus_backend::scanner::scan_music_dir(app.state.clone())
         .await
         .unwrap();
@@ -1282,430 +1173,6 @@ async fn cut_updates_duration_hash_and_events_without_reordering_the_track() {
 }
 
 #[tokio::test]
-async fn hls_playlist_rebuilds_incomplete_caches() {
-    let app = TestApp::new();
-    let source = app.state.music_dir.join("song.wav");
-    write_silent_wav(&source);
-    let id = mus_backend::files::file_content_hash(&source).unwrap();
-    app.insert_track(
-        &id,
-        "Song",
-        "Artist",
-        source.to_str().unwrap(),
-        false,
-        "COMPLETE",
-    );
-    let root = app.state.data_dir.join(format!(".cache/hls/{id}/v2"));
-    let generation = "gen-abcdefghijklmnopqrstuv";
-    let cache = root.join(generation);
-    fs::create_dir_all(&cache).unwrap();
-    let url = format!("/api/v1/tracks/{id}/hls/v2");
-
-    let init_bytes = b"cached init";
-    let segment_bytes = b"cached segment";
-    let init = hls_media_name("init.mp4", init_bytes);
-    let first = hls_media_name("segment-00000.m4s", segment_bytes);
-    let second = hls_media_name("segment-00001.m4s", segment_bytes);
-    let map = format!("#EXT-X-MAP:URI=\"{generation}/{init}\"\n");
-    let playlist = format!("#EXTM3U\n{map}#EXTINF:6,\n{generation}/{first}\n#EXTINF:6,\n{generation}/{second}\n#EXT-X-ENDLIST\n");
-    for (incomplete_file, truncate_to) in [
-        (second.as_str(), None),
-        (first.as_str(), Some(0)),
-        (first.as_str(), Some(6)),
-        (init.as_str(), Some(0)),
-        ("index.m3u8", None),
-    ] {
-        // A cache can lose a segment while another remains, or retain a truncated file.
-        fs::write(root.join("current"), generation).unwrap();
-        fs::write(cache.join("index.m3u8"), &playlist).unwrap();
-        fs::write(cache.join(&init), init_bytes).unwrap();
-        fs::write(cache.join(&first), segment_bytes).unwrap();
-        fs::write(cache.join(&second), segment_bytes).unwrap();
-        match (incomplete_file, truncate_to) {
-            ("index.m3u8", _) => {
-                fs::write(cache.join(incomplete_file), playlist.replace(&map, "")).unwrap();
-            }
-            (_, None) => fs::remove_file(cache.join(incomplete_file)).unwrap(),
-            (_, Some(size)) => fs::OpenOptions::new()
-                .write(true)
-                .open(cache.join(incomplete_file))
-                .unwrap()
-                .set_len(size)
-                .unwrap(),
-        }
-
-        let response = app
-            .request(Method::GET, &format!("{url}/index.m3u8"), Body::empty())
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let playlist = body_text(response).await;
-        let new_generation = fs::read_to_string(root.join("current")).unwrap();
-        assert_ne!(new_generation, generation);
-        for name in [hls_init_path(&playlist), hls_first_segment_path(&playlist)] {
-            assert!(name.starts_with(&format!("{new_generation}/")), "{name}");
-            let media = app
-                .request(Method::GET, &format!("{url}/{name}"), Body::empty())
-                .await;
-            assert_eq!(media.status(), StatusCode::OK, "{name}");
-            assert!(!to_bytes(media.into_body(), usize::MAX)
-                .await
-                .unwrap()
-                .is_empty());
-        }
-        if incomplete_file == "index.m3u8" {
-            let old_segment = app
-                .request(
-                    Method::GET,
-                    &format!("{url}/{generation}/{first}"),
-                    Body::empty(),
-                )
-                .await;
-            assert_eq!(old_segment.status(), StatusCode::OK);
-            assert_eq!(body_text(old_segment).await, "cached segment");
-        } else {
-            let old_segment = app
-                .request(
-                    Method::GET,
-                    &format!("{url}/{generation}/{incomplete_file}"),
-                    Body::empty(),
-                )
-                .await;
-            assert_eq!(old_segment.status(), StatusCode::NOT_FOUND);
-            assert!(!old_segment.headers().contains_key(header::ETAG));
-        }
-    }
-
-    let current = fs::read_to_string(root.join("current")).unwrap();
-    fs::remove_file(root.join(current).join("index.m3u8")).unwrap();
-    let repaired = app
-        .request(Method::GET, &format!("{url}/index.m3u8"), Body::empty())
-        .await;
-    assert_eq!(repaired.status(), StatusCode::OK);
-    assert!(!cache.exists());
-    let retired = app
-        .request(
-            Method::GET,
-            &format!("{url}/{generation}/{first}"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(retired.status(), StatusCode::NOT_FOUND);
-    assert!(!retired.headers().contains_key(header::ETAG));
-}
-
-fn hls_media_name(file: &str, bytes: &[u8]) -> String {
-    format!("{}-{}-{file}", bytes.len(), blake3::hash(bytes).to_hex())
-}
-
-fn hls_init_path(playlist: &str) -> &str {
-    playlist
-        .lines()
-        .find_map(|line| line.strip_prefix("#EXT-X-MAP:URI=\"")?.strip_suffix('"'))
-        .unwrap()
-}
-
-fn hls_first_segment_path(playlist: &str) -> &str {
-    playlist
-        .lines()
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .unwrap()
-}
-
-#[tokio::test]
-async fn hls_repeated_repairs_bound_cache_without_breaking_issued_media_urls() {
-    let app = TestApp::new();
-    let source = app.state.music_dir.join("song.wav");
-    write_silent_wav(&source);
-    let id = mus_backend::files::file_content_hash(&source).unwrap();
-    app.insert_track(
-        &id,
-        "Song",
-        "Artist",
-        source.to_str().unwrap(),
-        false,
-        "COMPLETE",
-    );
-    let root = app.state.data_dir.join(format!(".cache/hls/{id}/v2"));
-    let url = format!("/api/v1/tracks/{id}/hls/v2");
-    let playlist_url = format!("{url}/index.m3u8");
-    let response = app.request(Method::GET, &playlist_url, Body::empty()).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let first_playlist = body_text(response).await;
-    let first_generation = fs::read_to_string(root.join("current")).unwrap();
-    let mut previous = first_generation.clone();
-    let mut issued_media = Vec::new();
-    for path in [
-        hls_init_path(&first_playlist),
-        hls_first_segment_path(&first_playlist),
-    ] {
-        let uri = format!("{url}/{path}");
-        let response = app.request(Method::GET, &uri, Body::empty()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        issued_media.push((
-            uri,
-            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-        ));
-    }
-    let in_flight = app
-        .request(Method::GET, &issued_media[1].0, Body::empty())
-        .await;
-    assert_eq!(in_flight.status(), StatusCode::OK);
-    let abandoned = [
-        root.join(".gen-abcdefghijklmnopqrstuv"),
-        root.join(".gen-ZYXWVUTSRQPONMLKJIHGFE"),
-    ];
-    let unrelated = root.join(".gen-not-a-staging-directory");
-    fs::create_dir(&unrelated).unwrap();
-    let pending_pointer = root.join(".current.pending");
-    let unrelated_files = [
-        root.join(".current.pending.backup"),
-        root.join(".tmpabc123"),
-    ];
-    for file in &unrelated_files {
-        fs::write(file, b"unrelated contents").unwrap();
-    }
-
-    for repair in 1..=6 {
-        fs::write(&pending_pointer, b"abandoned pointer").unwrap();
-        for staging in &abandoned {
-            fs::create_dir(staging).unwrap();
-            fs::write(staging.join("segment-00000.m4s"), b"partial audio").unwrap();
-        }
-        if repair == 3 {
-            let (_, segment) = hls_first_segment_path(&first_playlist)
-                .split_once('/')
-                .unwrap();
-            fs::remove_file(root.join(&previous).join(segment)).unwrap();
-            let (uri, original) = &issued_media[1];
-            let response = app.request(Method::GET, uri, Body::empty()).await;
-            assert_eq!(response.status(), StatusCode::OK, "during repair {repair}");
-            assert_eq!(
-                &to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-                original
-            );
-        } else {
-            fs::remove_file(root.join(&previous).join("index.m3u8")).unwrap();
-        }
-        if repair == 2 {
-            let orphan_name = "gen-0123456789abcdefghijkl";
-            let orphan = root.join(orphan_name);
-            let staging = root.join(format!(".{orphan_name}"));
-            fs::create_dir(&staging).unwrap();
-            fs::write(staging.join("segment-00000.m4s"), b"unpublished audio").unwrap();
-            fs::rename(&staging, &orphan).unwrap();
-
-            let mut stopping = app.state.clone();
-            stopping.shutdown = tokio_util::sync::CancellationToken::new();
-            stopping.shutdown.cancel();
-            let stopping_router = mus_backend::app::app(stopping);
-            for pending_name in [orphan_name, previous.as_str()] {
-                fs::write(&pending_pointer, pending_name).unwrap();
-                let response = stopping_router
-                    .clone()
-                    .oneshot(Request::get(&playlist_url).body(Body::empty()).unwrap())
-                    .await
-                    .unwrap();
-                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-                assert_eq!(
-                    body_json(response).await["detail"],
-                    "HLS generation interrupted by shutdown"
-                );
-                assert!(abandoned.iter().all(|staging| !staging.exists()));
-                assert!(
-                    !pending_pointer.exists(),
-                    "cancelled rebuild left the pending pointer"
-                );
-                assert!(
-                    !orphan.exists(),
-                    "cancelled rebuild left the unpublished generation"
-                );
-                assert_eq!(fs::read_to_string(root.join("current")).unwrap(), previous);
-                assert!(root.join(&previous).is_dir());
-                assert!(root.join(&first_generation).is_dir());
-            }
-            for (uri, original) in &issued_media {
-                let response = app.request(Method::GET, uri, Body::empty()).await;
-                assert_eq!(response.status(), StatusCode::OK);
-                assert_eq!(
-                    &to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-                    original
-                );
-            }
-        }
-        let response = app.request(Method::GET, &playlist_url, Body::empty()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let playlist = body_text(response).await;
-        let current = fs::read_to_string(root.join("current")).unwrap();
-        assert_ne!(current, previous);
-        assert!(hls_first_segment_path(&playlist).starts_with(&format!("{current}/")));
-        if repair == 1 {
-            let unpublished_name = "gen-0123456789abcdefghijkl";
-            let retired = root.join(unpublished_name);
-            fs::create_dir(&retired).unwrap();
-            fs::write(retired.join("segment-00000.m4s"), b"unpublished audio").unwrap();
-            fs::write(&pending_pointer, unpublished_name).unwrap();
-            fs::create_dir(&abandoned[0]).unwrap();
-            fs::write(abandoned[0].join("segment-00000.m4s"), b"partial audio").unwrap();
-
-            let recovery = app.request(Method::GET, &playlist_url, Body::empty()).await;
-            assert_eq!(recovery.status(), StatusCode::OK);
-            assert_eq!(body_text(recovery).await, playlist);
-            assert!(
-                !retired.exists(),
-                "warm playlist left the unpublished generation"
-            );
-            assert!(
-                !pending_pointer.exists(),
-                "warm playlist left the pending pointer"
-            );
-            assert!(
-                !abandoned[0].exists(),
-                "warm playlist left the staging directory"
-            );
-            assert_eq!(fs::read_to_string(root.join("current")).unwrap(), current);
-
-            fs::create_dir(&retired).unwrap();
-            fs::write(retired.join("segment-00000.m4s"), b"retired audio").unwrap();
-            let pending_prune = root.join(&current).join(".prune.pending");
-            fs::write(&pending_prune, &previous).unwrap();
-
-            let recovery = app.request(Method::GET, &playlist_url, Body::empty()).await;
-            assert_eq!(recovery.status(), StatusCode::OK);
-            assert_eq!(body_text(recovery).await, playlist);
-            assert!(
-                !retired.exists(),
-                "playlist recovery left the retired generation"
-            );
-            assert!(!pending_prune.exists());
-            assert_eq!(fs::read_to_string(root.join("current")).unwrap(), current);
-            for path in [
-                hls_init_path(&first_playlist),
-                hls_first_segment_path(&first_playlist),
-            ] {
-                assert!(root.join(path).is_file());
-            }
-            let current_media = [hls_init_path(&playlist), hls_first_segment_path(&playlist)];
-            for (path, (_, original)) in current_media.into_iter().zip(&issued_media) {
-                let media = app
-                    .request(Method::GET, &format!("{url}/{path}"), Body::empty())
-                    .await;
-                assert_eq!(media.status(), StatusCode::OK);
-                assert_eq!(
-                    &to_bytes(media.into_body(), usize::MAX).await.unwrap(),
-                    original
-                );
-            }
-        }
-        assert!(
-            !pending_pointer.exists(),
-            "repair {repair} left the pending pointer"
-        );
-        for file in &unrelated_files {
-            assert_eq!(fs::read(file).unwrap(), b"unrelated contents");
-        }
-        for staging in &abandoned {
-            assert!(!staging.exists(), "left {staging:?} after repair {repair}");
-        }
-        assert!(unrelated.is_dir());
-        let generation_count = fs::read_dir(&root)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| {
-                entry.file_name().to_str().unwrap().starts_with("gen-")
-                    && entry.file_type().unwrap().is_dir()
-            })
-            .count();
-        assert_eq!(generation_count, 2, "after repair {repair}");
-        assert!(root.join(&previous).is_dir());
-        if repair > 1 {
-            assert!(!root.join(&first_generation).exists());
-        }
-        for (uri, original) in &issued_media {
-            let response = app.request(Method::GET, uri, Body::empty()).await;
-            assert_eq!(response.status(), StatusCode::OK, "repair {repair}: {uri}");
-            assert_eq!(
-                &to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-                original
-            );
-        }
-        previous = current;
-    }
-    assert_eq!(
-        to_bytes(in_flight.into_body(), usize::MAX).await.unwrap(),
-        issued_media[1].1
-    );
-}
-
-#[tokio::test]
-async fn hls_rejects_same_size_corruption_and_rebuilds_on_playlist_reload() {
-    let app = TestApp::new();
-    let source = app.state.music_dir.join("song.wav");
-    write_silent_wav(&source);
-    let id = mus_backend::files::file_content_hash(&source).unwrap();
-    app.insert_track(
-        &id,
-        "Song",
-        "Artist",
-        source.to_str().unwrap(),
-        false,
-        "COMPLETE",
-    );
-    let root = app.state.data_dir.join(format!(".cache/hls/{id}/v2"));
-    let url = format!("/api/v1/tracks/{id}/hls/v2");
-    let playlist_url = format!("{url}/index.m3u8");
-    let playlist = body_text(app.request(Method::GET, &playlist_url, Body::empty()).await).await;
-    let segment_url = format!("{url}/{}", hls_first_segment_path(&playlist));
-    let response = app.request(Method::GET, &segment_url, Body::empty()).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let etag = response.headers()[header::ETAG].clone();
-    let original = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let generation = fs::read_to_string(root.join("current")).unwrap();
-    let segment = fs::read_dir(root.join(&generation))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.to_str().unwrap().ends_with("segment-00000.m4s"))
-        .unwrap();
-    let mtime = fs::metadata(&segment).unwrap().modified().unwrap();
-    fs::write(&segment, vec![0; original.len()]).unwrap();
-    fs::set_times(&segment, fs::FileTimes::new().set_modified(mtime)).unwrap();
-
-    let damaged = app
-        .router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(segment_url)
-                .header(header::IF_NONE_MATCH, etag)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(damaged.status(), StatusCode::NOT_FOUND);
-    assert!(!damaged.headers().contains_key(header::ETAG));
-
-    let replacement = app.request(Method::GET, &playlist_url, Body::empty()).await;
-    assert_eq!(replacement.status(), StatusCode::OK);
-    let replacement = body_text(replacement).await;
-    assert_ne!(
-        hls_first_segment_path(&playlist),
-        hls_first_segment_path(&replacement)
-    );
-    let repaired = app
-        .request(
-            Method::GET,
-            &format!("{url}/{}", hls_first_segment_path(&replacement)),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(repaired.status(), StatusCode::OK);
-    assert_eq!(
-        to_bytes(repaired.into_body(), usize::MAX).await.unwrap(),
-        original
-    );
-}
-
-#[tokio::test]
 async fn cached_streams_reject_replacement_audio_before_scanner_reconciliation() {
     let app = TestApp::new();
     let path = app.state.music_dir.join("Song.wav");
@@ -1718,18 +1185,6 @@ async fn cached_streams_reject_replacement_audio_before_scanner_reconciliation()
     let opus_url = format!("/api/v1/tracks/{id}/opus-96k-v1.opus");
     assert_eq!(
         app.request(Method::HEAD, &opus_url, Body::empty())
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let hls_url = format!("/api/v1/tracks/{id}/hls/v2");
-    let playlist_url = format!("{hls_url}/index.m3u8");
-    let playlist = app.request(Method::GET, &playlist_url, Body::empty()).await;
-    assert_eq!(playlist.status(), StatusCode::OK);
-    let playlist = body_text(playlist).await;
-    let segment_url = format!("{hls_url}/{}", hls_first_segment_path(&playlist));
-    assert_eq!(
-        app.request(Method::GET, &segment_url, Body::empty())
             .await
             .status(),
         StatusCode::OK
@@ -1748,49 +1203,30 @@ async fn cached_streams_reject_replacement_audio_before_scanner_reconciliation()
     let replacement_id = mus_backend::files::file_content_hash(&path).unwrap();
     assert_ne!(replacement_id, id);
 
-    for (method, url) in [
-        (Method::HEAD, opus_url.as_str()),
-        (Method::GET, playlist_url.as_str()),
-        (Method::GET, segment_url.as_str()),
-    ] {
-        let response = app.request(method, url, Body::empty()).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{url}");
-    }
+    let response = app.request(Method::HEAD, &opus_url, Body::empty()).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
 
     fs::remove_dir_all(app.state.data_dir.join(format!(".cache/opus/{id}"))).unwrap();
-    fs::remove_dir_all(app.state.data_dir.join(format!(".cache/hls/{id}"))).unwrap();
-    for (method, url) in [
-        (Method::HEAD, opus_url.as_str()),
-        (Method::GET, playlist_url.as_str()),
-    ] {
-        assert_eq!(
-            app.request(method, url, Body::empty()).await.status(),
-            StatusCode::CONFLICT,
-            "{url}"
-        );
-    }
+    assert_eq!(
+        app.request(Method::HEAD, &opus_url, Body::empty())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
 
     mus_backend::scanner::scan_music_dir(app.state.clone())
         .await
         .unwrap();
-    for url in [&opus_url, &playlist_url, &segment_url] {
-        assert_eq!(
-            app.request(Method::GET, url, Body::empty()).await.status(),
-            StatusCode::NOT_FOUND,
-            "{url}"
-        );
-    }
+    assert_eq!(
+        app.request(Method::GET, &opus_url, Body::empty())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
 
     let new_opus_url = format!("/api/v1/tracks/{replacement_id}/opus-96k-v1.opus");
     assert_eq!(
         app.request(Method::HEAD, &new_opus_url, Body::empty())
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let new_hls_url = format!("/api/v1/tracks/{replacement_id}/hls/v2/index.m3u8");
-    assert_eq!(
-        app.request(Method::GET, &new_hls_url, Body::empty())
             .await
             .status(),
         StatusCode::OK
@@ -1811,20 +1247,18 @@ async fn failed_stream_encodes_return_only_a_public_error() {
         false,
         "COMPLETE",
     );
-    for (endpoint, format) in [("opus-96k-v1.opus", "Opus"), ("hls/v2/index.m3u8", "HLS")] {
-        let response = app
-            .request(
-                Method::GET,
-                &format!("/api/v1/tracks/{id}/{endpoint}"),
-                Body::empty(),
-            )
-            .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            body_json(response).await["detail"],
-            format!("Cannot encode {format} audio")
-        );
-    }
+    let response = app
+        .request(
+            Method::GET,
+            &format!("/api/v1/tracks/{id}/opus-96k-v1.opus"),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body_json(response).await["detail"],
+        "Cannot encode Opus audio"
+    );
 }
 
 #[tokio::test]
@@ -2086,172 +1520,6 @@ async fn opus_etag_changes_when_replacement_has_same_size_and_mtime() {
 }
 
 #[tokio::test]
-async fn tracks_hls_contract() {
-    let app = TestApp::new();
-    let missing = app
-        .request(
-            Method::GET,
-            &format!("/api/v1/tracks/{MISSING_TRACK_ID}/hls/v2/index.m3u8"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        body_json(missing).await,
-        json!({"detail": "Track not found"})
-    );
-
-    let file_path = app.state.music_dir.join("song.wav");
-    write_silent_wav(&file_path);
-    let id = mus_backend::files::file_content_hash(&file_path).unwrap();
-    app.insert_track(
-        &id,
-        "Song",
-        "Artist",
-        file_path.to_str().unwrap(),
-        false,
-        "COMPLETE",
-    );
-    let legacy_cache = app.state.data_dir.join(format!(".cache/hls/{id}"));
-    fs::create_dir_all(&legacy_cache).unwrap();
-    fs::write(legacy_cache.join("index.m3u8"), b"legacy playlist").unwrap();
-    fs::write(legacy_cache.join("segment-00000.m4s"), b"legacy segment").unwrap();
-
-    let removed_stream = app
-        .request(
-            Method::GET,
-            &format!("/api/v1/tracks/{id}/stream"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(removed_stream.status(), StatusCode::NOT_FOUND);
-
-    let stale = app
-        .request(
-            Method::GET,
-            &format!("/api/v1/tracks/{id}/hls/stale/index.m3u8"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(stale.status(), StatusCode::NOT_FOUND);
-
-    let playlist_url = format!("/api/v1/tracks/{id}/hls/v2/index.m3u8");
-    let (playlist, concurrent_playlist) = tokio::join!(
-        app.request(Method::GET, &playlist_url, Body::empty()),
-        app.request(Method::GET, &playlist_url, Body::empty()),
-    );
-    assert_eq!(playlist.status(), StatusCode::OK);
-    assert_eq!(concurrent_playlist.status(), StatusCode::OK);
-    assert!(!legacy_cache.join("index.m3u8").exists());
-    assert!(!legacy_cache.join("segment-00000.m4s").exists());
-    assert_eq!(
-        playlist.headers()[header::CONTENT_TYPE],
-        "application/vnd.apple.mpegurl"
-    );
-    assert_eq!(
-        playlist.headers()[header::CACHE_CONTROL],
-        "private, no-cache"
-    );
-    let playlist_body = body_text(playlist).await;
-    assert!(playlist_body.contains("#EXTM3U"));
-    assert!(playlist_body.contains("init.mp4"));
-    assert!(playlist_body.contains("segment-00000.m4s"));
-    assert!(playlist_body.contains("#EXT-X-ENDLIST"));
-    assert_eq!(body_text(concurrent_playlist).await, playlist_body);
-    let legacy_playlist = app
-        .request(
-            Method::GET,
-            &format!("/api/v1/tracks/{id}/hls/index.m3u8"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(legacy_playlist.status(), StatusCode::TEMPORARY_REDIRECT);
-    assert_eq!(legacy_playlist.headers()[header::LOCATION], playlist_url);
-    let init_path = hls_init_path(&playlist_body);
-    let segment_path = hls_first_segment_path(&playlist_body);
-    let init = app
-        .request(
-            Method::GET,
-            &format!("/api/v1/tracks/{id}/hls/v2/{init_path}"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(init.status(), StatusCode::OK);
-    assert_eq!(init.headers()[header::CONTENT_TYPE], "audio/mp4");
-
-    let segment = app
-        .request(
-            Method::GET,
-            &format!("/api/v1/tracks/{id}/hls/v2/{segment_path}"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(segment.status(), StatusCode::OK);
-    assert_eq!(segment.headers()[header::CONTENT_TYPE], "audio/mp4");
-    assert_eq!(
-        segment.headers()[header::CACHE_CONTROL],
-        "private, max-age=31536000, immutable"
-    );
-
-    let parked = app.state.data_dir.join("parked.wav");
-    fs::rename(&file_path, &parked).unwrap();
-    for name in ["index.m3u8", segment_path] {
-        let stale = app
-            .request(
-                Method::GET,
-                &format!("/api/v1/tracks/{id}/hls/v2/{name}"),
-                Body::empty(),
-            )
-            .await;
-        assert_eq!(stale.status(), StatusCode::NOT_FOUND);
-        assert_eq!(
-            body_json(stale).await,
-            json!({"detail": "Audio file not found"})
-        );
-    }
-    fs::rename(parked, &file_path).unwrap();
-
-    let invalid_segment = app
-        .request(
-            Method::GET,
-            &format!("/api/v1/tracks/{id}/hls/v2/not-a-segment.ts"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(invalid_segment.status(), StatusCode::NOT_FOUND);
-
-    fs::write(
-        app.state.covers_dir.join(format!("{id}_small.webp")),
-        b"small",
-    )
-    .unwrap();
-    fs::write(
-        app.state.covers_dir.join(format!("{id}_original.webp")),
-        b"original",
-    )
-    .unwrap();
-    let deleted = app
-        .request(
-            Method::DELETE,
-            &format!("/api/v1/tracks/{id}"),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(deleted.status(), StatusCode::ACCEPTED);
-    assert!(!app.state.data_dir.join(format!(".cache/hls/{id}")).exists());
-    assert!(!app
-        .state
-        .covers_dir
-        .join(format!("{id}_small.webp"))
-        .exists());
-    assert!(!app
-        .state
-        .covers_dir
-        .join(format!("{id}_original.webp"))
-        .exists());
-}
-
-#[tokio::test]
 async fn covers_contract() {
     let app = TestApp::new();
     let missing = app
@@ -2288,7 +1556,7 @@ async fn covers_contract() {
 }
 
 #[tokio::test]
-async fn track_update_delete_upload_contract() {
+async fn track_update_delete_contract() {
     let app = TestApp::new();
     let not_found = app
         .json(
@@ -2339,57 +1607,11 @@ async fn track_update_delete_upload_contract() {
         json!({"detail": "A file with this name already exists"})
     );
 
-    let boundary = "mus-boundary";
-    let body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nTitle\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"artist\"\r\n\r\nArtist\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.txt\"\r\nContent-Type: text/plain\r\n\r\ntext\r\n--{boundary}--\r\n"
-    );
-    let upload = app
-        .router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/tracks/upload")
-                .header(
-                    header::CONTENT_TYPE,
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(upload.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body_json(upload).await,
-        json!({"detail": "Unsupported file format. Only MP3, FLAC, and WAV are supported."})
-    );
-
-    let duplicate_upload_body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nTaken\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"artist\"\r\n\r\nArtist\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\naudio\r\n--{boundary}--\r\n"
-    );
-    let duplicate_upload = app
-        .router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/tracks/upload")
-                .header(
-                    header::CONTENT_TYPE,
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(Body::from(duplicate_upload_body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(duplicate_upload.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        body_json(duplicate_upload).await,
-        json!({"detail": "A file with this name already exists"})
-    );
-
+    let covers = ["small", "original"]
+        .map(|size| app.state.covers_dir.join(format!("{TRACK_ID}_{size}.webp")));
+    for cover in &covers {
+        fs::write(cover, b"cover").unwrap();
+    }
     let deleted = app
         .request(
             Method::DELETE,
@@ -2398,6 +1620,7 @@ async fn track_update_delete_upload_contract() {
         )
         .await;
     assert_eq!(deleted.status(), StatusCode::ACCEPTED);
+    assert!(covers.iter().all(|cover| !cover.exists()));
 }
 
 #[tokio::test]
@@ -2477,9 +1700,11 @@ async fn queued_edit_failure_preserves_the_track_and_allows_a_later_edit() {
                 .await,
                 before
             );
-            assert!(!mus_backend::db::track_tags_finalized(&app.state, TRACK_ID)
-                .await
-                .unwrap());
+            assert!(
+                !mus_backend::db::track_tags_finalized(&app.state, TRACK_ID)
+                    .await
+                    .unwrap()
+            );
             fs::remove_file(&destination).unwrap();
         } else {
             assert_eq!(event["action_payload"]["previous_id"], TRACK_ID);
@@ -2534,10 +1759,12 @@ async fn deletion_waits_for_a_track_edit_and_uses_its_published_path() {
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert!(!original.exists());
     assert!(!renamed.exists());
-    assert!(mus_backend::db::get_track(&app.state, TRACK_ID)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        mus_backend::db::get_track(&app.state, TRACK_ID)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -2600,141 +1827,6 @@ async fn deleting_a_track_whose_id_changes_during_an_edit_returns_not_found() {
         .await;
     assert_eq!(retry.status(), StatusCode::ACCEPTED);
     assert!(!path.exists());
-}
-
-#[tokio::test]
-async fn rejected_uploads_remove_all_staged_files() {
-    let long_title = "x".repeat(256);
-    for fields in [
-        vec![("artist", "Artist")],
-        vec![("title", "Title")],
-        vec![
-            ("title", "Title"),
-            ("artist", "Artist"),
-            ("file", "invalid.txt"),
-        ],
-        vec![("title", long_title.as_str()), ("artist", "Artist")],
-    ] {
-        let app = TestApp::new();
-        let boundary = "mus-upload-cleanup";
-        let mut body = format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.mp3\"\r\n\r\naudio\r\n"
-        );
-        for (name, value) in fields {
-            if name == "file" {
-                body.push_str(&format!(
-                    "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{value}\"\r\n\r\ninvalid\r\n"
-                ));
-            } else {
-                body.push_str(&format!(
-                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
-                ));
-            }
-        }
-        body.push_str(&format!("--{boundary}--\r\n"));
-        let response = app
-            .router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/v1/tracks/upload")
-                    .header(
-                        header::CONTENT_TYPE,
-                        format!("multipart/form-data; boundary={boundary}"),
-                    )
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let staged = fs::read_dir(app.state.data_dir.join(".cache"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.is_file())
-            .collect::<Vec<_>>();
-        assert!(staged.is_empty(), "staged uploads leaked: {staged:?}");
-        assert_eq!(fs::read_dir(&app.state.music_dir).unwrap().count(), 0);
-    }
-}
-
-#[tokio::test]
-async fn upload_size_limit_checks_streamed_bytes_and_cleans_staging() {
-    const CHILD: &str = "MUS_UPLOAD_SIZE_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // Isolate the process-wide configuration from parallel API tests.
-        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "upload_size_limit_checks_streamed_bytes_and_cleans_staging",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("MAX_UPLOAD_SIZE_MB", "1")
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-
-    let limit = 1024 * 1024;
-    for size in [limit - 1, limit, limit + 1] {
-        let app = TestApp::new();
-        let boundary = "mus-upload-limit";
-        let mut chunks = vec![axum::body::Bytes::from(format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.mp3\"\r\n\r\n"
-        ))];
-        chunks.extend(
-            vec![b'a'; size]
-                .chunks(64 * 1024)
-                .map(axum::body::Bytes::copy_from_slice),
-        );
-        chunks.push(axum::body::Bytes::from(format!("\r\n--{boundary}--\r\n")));
-        let response = app
-            .router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/v1/tracks/upload")
-                    .header(
-                        header::CONTENT_TYPE,
-                        format!("multipart/form-data; boundary={boundary}"),
-                    )
-                    .body(Body::from_stream(futures_util::stream::iter(
-                        chunks.into_iter().map(Ok::<_, std::io::Error>),
-                    )))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let (status, detail) = if size > limit {
-            (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "File size exceeds maximum allowed size (1MB)",
-            )
-        } else {
-            // Reaching field validation proves the complete file passed the size check.
-            (StatusCode::BAD_REQUEST, "Missing title")
-        };
-        assert_eq!(response.status(), status, "file size: {size}");
-        assert_eq!(body_json(response).await, json!({"detail": detail}));
-        assert_eq!(fs::read_dir(&app.state.music_dir).unwrap().count(), 0);
-        assert!(fs::read_dir(app.state.data_dir.join(".cache"))
-            .unwrap()
-            .all(|entry| !entry.unwrap().path().is_file()));
-        assert!(mus_backend::db::list_tracks(&app.state)
-            .await
-            .unwrap()
-            .is_empty());
-    }
 }
 
 #[tokio::test]
@@ -2854,31 +1946,12 @@ async fn system_contract() {
     assert_eq!(body["app_date"], "2026-05-17");
     assert_eq!(body["commit_sha"], "test-sha");
     assert_eq!(body["yt_dlp_version"], "test-version");
-
-    let rescan = app
-        .request(Method::POST, "/api/v1/system/rescan", Body::empty())
-        .await;
-    assert_eq!(rescan.status(), StatusCode::OK);
-    assert_eq!(body_json(rescan).await, json!({"status": "ok"}));
 }
 
 #[tokio::test]
 async fn downloads_contract() {
     let app = TestApp::new();
     let permit = app.state.download_lock.try_acquire().unwrap();
-    let locked = app
-        .json(
-            Method::POST,
-            "/api/v1/downloads/url",
-            json!({"url": "https://example.com/video"}),
-        )
-        .await;
-    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        body_json(locked).await,
-        json!({"detail": "Download already in progress"})
-    );
-
     let confirm_locked = app
         .json(
             Method::POST,
@@ -2913,21 +1986,6 @@ async fn downloads_contract() {
 #[tokio::test]
 async fn events_and_errors_contract() {
     let app = TestApp::new();
-    let trigger = app
-        .json(
-            Method::POST,
-            "/api/v1/events/trigger",
-            json!({
-                "message_to_show": "Updated",
-                "message_level": "info",
-                "action_key": "track_updated",
-                "action_payload": {"id": TRACK_ID}
-            }),
-        )
-        .await;
-    assert_eq!(trigger.status(), StatusCode::OK);
-    assert_eq!(body_json(trigger).await, json!({"status": "ok"}));
-
     let sse = app
         .request(Method::GET, "/api/v1/events/track-updates", Body::empty())
         .await;
@@ -2940,10 +1998,10 @@ async fn events_and_errors_contract() {
         "action_key": "track_updated",
         "action_payload": {"id": TRACK_ID, "title": "Песня"}
     });
-    let triggered = app
-        .json(Method::POST, "/api/v1/events/trigger", event.clone())
-        .await;
-    assert_eq!(triggered.status(), StatusCode::OK);
+    app.state
+        .events
+        .send(serde_json::from_value::<MusEvent>(event.clone()).unwrap())
+        .unwrap();
     let mut stream = sse.into_body().into_data_stream();
     let chunk = tokio::time::timeout(
         std::time::Duration::from_secs(1),

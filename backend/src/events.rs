@@ -1,7 +1,7 @@
 use async_stream::stream;
-use axum::{extract::State, response::sse::Event, response::sse::KeepAlive, response::Sse, Json};
+use axum::{extract::State, response::Sse, response::sse::Event, response::sse::KeepAlive};
 use futures_util::Stream;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::{models::MusEvent, state::AppState};
@@ -35,14 +35,6 @@ pub async fn track_updates(
         }
     })
     .keep_alive(KeepAlive::default())
-}
-
-pub async fn trigger_event(
-    State(state): State<AppState>,
-    Json(event): Json<MusEvent>,
-) -> Json<Value> {
-    let _ = state.events.send(event);
-    Json(json!({"status": "ok"}))
 }
 
 pub fn broadcast(

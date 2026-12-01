@@ -2,7 +2,7 @@
 
 use std::{fs, io, path::Path, time::SystemTime};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use tempfile::TempPath;
 
 use crate::files::{path_exists_as_different_file, paths_are_same_entry};
@@ -99,7 +99,7 @@ pub(super) fn move_path_and_touch(
 
 #[cfg(target_os = "linux")]
 fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
-    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
 
     // Use the syscall backend: Rust's bundled musl lacks the renameat2 symbol
     // required by renamore, even when the running kernel supports it.
@@ -174,8 +174,8 @@ mod tests {
     #[test]
     fn rename_emits_close_write_with_the_final_path_and_timestamp() {
         use notify::{
-            event::{AccessKind, AccessMode},
             EventKind, RecursiveMode, Watcher,
+            event::{AccessKind, AccessMode},
         };
         use std::{
             sync::mpsc,

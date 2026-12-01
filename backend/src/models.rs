@@ -73,7 +73,6 @@ pub(crate) struct TrackDto {
     pub cover_original_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_thumbhash: Option<String>,
-    pub hls_url: String,
     pub opus_url: String,
     pub tags: Vec<Tag>,
 }
@@ -87,7 +86,6 @@ impl From<Track> for TrackDto {
             .has_cover
             .then(|| format!("/api/v1/tracks/{}/covers/original.webp", track.id));
         Self {
-            hls_url: crate::hls::track_hls_url(&track),
             opus_url: crate::opus::track_opus_url(&track.id),
             id: track.id,
             title: track.title,

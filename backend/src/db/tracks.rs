@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use super::{
     run,
     tags::{
-        add_inferred_track_tags, load_track_tags, set_track_tags_conn, track_tags, TrackTagScope,
+        TrackTagScope, add_inferred_track_tags, load_track_tags, set_track_tags_conn, track_tags,
     },
 };
-use anyhow::{ensure, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::{
@@ -524,9 +524,11 @@ mod tests {
         let original = get_track(&state, &old_id).await.unwrap().unwrap();
         assert_eq!(original.title, "Before");
         assert_eq!(original.tags[0].name, "ost");
-        assert!(!crate::db::track_tags_finalized(&state, &old_id)
-            .await
-            .unwrap());
+        assert!(
+            !crate::db::track_tags_finalized(&state, &old_id)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             state
                 .db
@@ -566,9 +568,11 @@ mod tests {
             tags.iter().map(|tag| tag.name.as_str()).collect::<Vec<_>>(),
             ["cover", "ost"]
         );
-        assert!(crate::db::track_tags_finalized(&state, &new_id)
-            .await
-            .unwrap());
+        assert!(
+            crate::db::track_tags_finalized(&state, &new_id)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             state
                 .db
@@ -614,14 +618,18 @@ mod tests {
         }
         let category = list_tracks_by_category(&state, "ost").await.unwrap();
         assert_eq!(category.len(), tracks.len());
-        assert!(category
-            .iter()
-            .zip(&tracks)
-            .all(|(left, right)| left.id == right.id && left.tags == right.tags));
-        assert!(list_tracks_by_category(&state, "mashup")
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            category
+                .iter()
+                .zip(&tracks)
+                .all(|(left, right)| left.id == right.id && left.tags == right.tags)
+        );
+        assert!(
+            list_tracks_by_category(&state, "mashup")
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let failed = errored_tracks(&state).await.unwrap();
         assert_eq!(failed.len(), tracks.len());
         assert!(failed.iter().all(|track| track.tags.len() == 2));

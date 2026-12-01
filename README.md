@@ -12,7 +12,7 @@ available yet.
 - Play music in your browser and repeat individual tracks. The app remembers the last track and position without
   starting playback automatically.
 - Automatically discover files added to your music folder.
-- Upload music or download it from YouTube and other supported sources, with SponsorBlock segment removal.
+- Download music from YouTube and other supported sources, with SponsorBlock segment removal.
 - Review and edit suggested artists, titles, and categories before downloading.
 - Edit track artists, titles, artwork, and filenames.
 - Remove parts of a track using a timeline, with previews and confirmation before saving.

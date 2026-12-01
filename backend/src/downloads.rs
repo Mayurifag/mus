@@ -1,7 +1,7 @@
 use std::time::Instant;
 
-use axum::{extract::State, http::StatusCode, Json};
-use serde_json::{json, Value};
+use axum::{Json, extract::State, http::StatusCode};
+use serde_json::{Value, json};
 use tokio::fs;
 use tracing::Instrument;
 
@@ -15,9 +15,9 @@ mod publish;
 mod tests;
 mod worker;
 
-use diagnostics::{safe_failure, DownloadJob};
-use info::{source_metadata, SourceMetadata};
-use worker::{run_download, DownloadNaming, DownloadOptions};
+use diagnostics::{DownloadJob, safe_failure};
+use info::{SourceMetadata, source_metadata};
+use worker::{DownloadNaming, DownloadOptions, run_download};
 
 use crate::{
     audio_names::generate_filename,
@@ -73,14 +73,6 @@ fn metadata_response(data: &SourceMetadata, library_artists: &[String]) -> Metad
         thumbnail_url: data.thumbnail_url.clone(),
         duration: data.duration,
     }
-}
-
-pub async fn start_download(
-    State(state): State<AppState>,
-    Json(req): Json<UrlRequest>,
-) -> Result<(StatusCode, Json<Value>), AppError> {
-    spawn_download(state, req.url, DownloadOptions::default()).await?;
-    Ok((StatusCode::ACCEPTED, Json(json!({"status": "accepted"}))))
 }
 
 pub async fn confirm_download(

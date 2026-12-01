@@ -1,22 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { confirmDownload, startDownload } from "./downloadClient";
+import { confirmDownload } from "./downloadClient";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-describe.each([
-  {
-    name: "startDownload",
-    request: () => startDownload("https://example.com/video"),
-  },
-  {
-    name: "confirmDownload",
-    request: () =>
-      confirmDownload("https://example.com/video", "Song", "Artist"),
-  },
-])("$name", ({ request }) => {
+describe("confirmDownload", () => {
+  const request = () =>
+    confirmDownload("https://example.com/video", "Song", "Artist");
+
   it("preserves the server's error detail", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.stubGlobal(

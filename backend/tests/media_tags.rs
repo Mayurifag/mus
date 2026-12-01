@@ -7,12 +7,12 @@ use std::{fs, path::Path, process::Command};
 use std::os::unix::fs::MetadataExt;
 
 use id3::{
-    frame::{Picture, PictureType},
     Tag, TagLike, Version,
+    frame::{Picture, PictureType},
 };
 use mus_backend::media::{
-    apply_audio_update, extract_cover, preview_cut, read_cut_source, standardize_audio_tags,
-    write_audio_tags, AudioUpdate, CutPreview,
+    AudioUpdate, CutPreview, apply_audio_update, extract_cover, preview_cut, read_cut_source,
+    standardize_audio_tags, write_audio_tags,
 };
 use mus_backend::models::AudioCut;
 use serde_json::Value;
@@ -267,9 +267,11 @@ async fn id3_writes_accept_audio_without_existing_tags() {
             ])
             .arg(&path));
         Tag::remove_from_path(&path).unwrap();
-        assert!(id3::no_tag_ok(Tag::read_from_path(&path))
-            .unwrap()
-            .is_none());
+        assert!(
+            id3::no_tag_ok(Tag::read_from_path(&path))
+                .unwrap()
+                .is_none()
+        );
         let samples = decoded_samples(&path);
 
         standardize_audio_tags(&path, &tmp.path().join("cache"))
@@ -580,10 +582,12 @@ async fn extract_cover_supports_wav_id3_cover() {
             .unwrap()
             .has_video
     );
-    assert!(extract_cover(&path, &covers_dir, "1")
-        .await
-        .unwrap()
-        .is_some());
+    assert!(
+        extract_cover(&path, &covers_dir, "1")
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(covers_dir.join("1_original.webp").is_file());
     assert!(covers_dir.join("1_small.webp").is_file());
 }
@@ -674,10 +678,12 @@ async fn cut_and_preview_remove_the_exact_samples_without_touching_original_duri
         #[cfg(unix)]
         assert_eq!(file_id(&path), original_inode);
     }
-    assert!(fs::read_dir(tmp.path().join("cache"))
-        .unwrap()
-        .next()
-        .is_none());
+    assert!(
+        fs::read_dir(tmp.path().join("cache"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -777,10 +783,12 @@ async fn cut_supported_formats_preserves_tags_cover_and_wav_bit_depth() {
         assert_eq!(edited_tags["title"], "Edited title", "{ext}");
         assert_eq!(edited_tags["artist"], "Edited artist", "{ext}");
     }
-    assert!(fs::read_dir(tmp.path().join("cache"))
-        .unwrap()
-        .next()
-        .is_none());
+    assert!(
+        fs::read_dir(tmp.path().join("cache"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -797,16 +805,18 @@ async fn invalid_cuts_leave_the_original_unchanged() {
         (f64::NAN, 0.05),
         (0.0, f64::INFINITY),
     ] {
-        assert!(apply_audio_update(
-            &path,
-            &tmp.path().join("cache"),
-            cut_update(AudioCut {
-                start_seconds,
-                end_seconds
-            })
-        )
-        .await
-        .is_err());
+        assert!(
+            apply_audio_update(
+                &path,
+                &tmp.path().join("cache"),
+                cut_update(AudioCut {
+                    start_seconds,
+                    end_seconds
+                })
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(fs::read(&path).unwrap(), original);
     }
     assert!(!tmp.path().join("cache").exists());

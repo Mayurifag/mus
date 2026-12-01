@@ -1,18 +1,18 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::{
-    extract::{DefaultBodyLimit, Request},
-    http::{header, HeaderValue, Method},
+    Extension, Json, Router,
+    extract::Request,
+    http::{HeaderValue, Method, header},
     middleware::{self, Next},
     response::Response,
     routing::{get, patch, post},
-    Extension, Json, Router,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tower_http::{
     compression::{
-        predicate::{DefaultPredicate, NotForContentType, Predicate},
         CompressionLayer,
+        predicate::{DefaultPredicate, NotForContentType, Predicate},
     },
     cors::{AllowOrigin, CorsLayer},
 };
@@ -21,20 +21,18 @@ mod static_assets;
 use static_assets::static_asset;
 
 use crate::{
-    artwork::{search_artwork, stream_artwork},
+    artwork::stream_artwork,
     derived::StreamDigests,
-    downloads::{confirm_download, fetch_metadata, start_download},
-    events::{track_updates, trigger_event},
-    hls::{get_hls_playlist, get_hls_segment, redirect_legacy_hls, verified_hls_url},
+    downloads::{confirm_download, fetch_metadata},
+    events::track_updates,
     opus::{get_opus, track_opus_url},
     player::{get_player_state, save_player_state},
     state::AppState,
-    system::{get_permissions, get_system_info, rescan, update_yt_dlp},
+    system::{get_permissions, get_system_info, update_yt_dlp},
     time::now,
     tracks::{
         delete_track, get_cover_original, get_cover_small, get_cut_info, get_cut_preview,
-        get_errored_tracks, get_tracks, requeue_track, update_track, upload_body_limit,
-        upload_track,
+        get_errored_tracks, get_tracks, requeue_track, update_track,
     },
 };
 
@@ -52,36 +50,15 @@ static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// # }
 /// ```
 pub fn app(state: AppState) -> Router {
-    app_with_stream_digests(state, StreamDigests::default())
-}
-
-pub(crate) fn app_with_stream_digests(state: AppState, digests: StreamDigests) -> Router {
     Router::new()
         .route("/api/healthcheck.json", get(healthcheck))
         .route("/api/v1/tracks", get(get_tracks))
-        .route("/api/v1/artwork/search", get(search_artwork))
         .route("/api/v1/artwork/search/stream", get(stream_artwork))
-        .route(
-            "/api/v1/tracks/upload",
-            post(upload_track).layer(DefaultBodyLimit::max(upload_body_limit())),
-        )
         .route("/api/v1/tracks/{id}/cut-info", get(get_cut_info))
         .route("/api/v1/tracks/{id}/cut-preview", post(get_cut_preview))
         .route(
             "/api/v1/tracks/{id}",
             patch(update_track).delete(delete_track),
-        )
-        .route(
-            &verified_hls_url("{id}", "index.m3u8"),
-            get(get_hls_playlist),
-        )
-        .route(
-            &verified_hls_url("{id}", "{generation}/{segment}"),
-            get(get_hls_segment),
-        )
-        .route(
-            "/api/v1/tracks/{id}/hls/index.m3u8",
-            get(redirect_legacy_hls),
         )
         .route(&track_opus_url("{id}"), get(get_opus))
         .route(
@@ -99,23 +76,17 @@ pub(crate) fn app_with_stream_digests(state: AppState, digests: StreamDigests) -
         .route("/api/v1/system/permissions", get(get_permissions))
         .route("/api/v1/system/info", get(get_system_info))
         .route("/api/v1/system/yt-dlp/update", post(update_yt_dlp))
-        .route("/api/v1/system/rescan", post(rescan))
         .route("/api/v1/downloads/metadata", post(fetch_metadata))
-        .route("/api/v1/downloads/url", post(start_download))
         .route("/api/v1/downloads/confirm", post(confirm_download))
         .route("/api/v1/events/track-updates", get(track_updates))
-        .route("/api/v1/events/trigger", post(trigger_event))
         .route("/api/v1/errors/tracks", get(get_errored_tracks))
         .route("/api/v1/errors/tracks/{id}/requeue", post(requeue_track))
         .fallback(static_asset)
-        .layer(Extension(digests))
+        .layer(Extension(StreamDigests::default()))
         .layer(
             CompressionLayer::new().compress_when(
                 DefaultPredicate::new()
                     .and(NotForContentType::const_new("audio/"))
-                    .and(NotForContentType::const_new(
-                        "application/vnd.apple.mpegurl",
-                    ))
                     // Compression buffers incremental artwork results.
                     .and(NotForContentType::const_new("application/x-ndjson")),
             ),

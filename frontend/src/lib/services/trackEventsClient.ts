@@ -8,18 +8,11 @@ export const trackUpdatesConnectionStatus =
   writable<SseConnectionStatus>("disconnected");
 
 let globalEventSource: EventSource | null = null;
-let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+let retry: ReturnType<typeof setTimeout>;
 
-/** Closes the singleton subscription, including a source replaced by reconnection. */
-export function closeTrackUpdateEvents(
-  eventSource: EventSource | null = globalEventSource,
-): void {
-  if (reconnectTimeout) {
-    clearTimeout(reconnectTimeout);
-    reconnectTimeout = null;
-  }
-  eventSource?.close();
-  if (globalEventSource !== eventSource) globalEventSource?.close();
+export function closeTrackUpdateEvents(): void {
+  clearTimeout(retry);
+  globalEventSource?.close();
   globalEventSource = null;
   trackUpdatesConnectionStatus.set("disconnected");
 }
@@ -27,8 +20,8 @@ export function closeTrackUpdateEvents(
 export function connectTrackUpdateEvents(
   onMessageCallback: (eventData: MusEvent) => void,
   onOpenCallback?: () => void,
-): EventSource {
-  if (globalEventSource) closeTrackUpdateEvents(globalEventSource);
+): void {
+  if (globalEventSource) closeTrackUpdateEvents();
   trackUpdatesConnectionStatus.set("connecting");
   const eventSource = new EventSource(`${API_BASE_URL}/events/track-updates`);
   globalEventSource = eventSource;
@@ -48,10 +41,6 @@ export function connectTrackUpdateEvents(
   };
   eventSource.onopen = () => {
     if (eventSource !== globalEventSource) return;
-    if (reconnectTimeout !== null) {
-      clearTimeout(reconnectTimeout);
-      reconnectTimeout = null;
-    }
     console.info("SSE track updates connected");
     trackUpdatesConnectionStatus.set("connected");
     onOpenCallback?.();
@@ -60,12 +49,12 @@ export function connectTrackUpdateEvents(
     if (eventSource !== globalEventSource) return;
     console.warn("SSE track updates error", event);
     trackUpdatesConnectionStatus.set("reconnecting");
-    if (reconnectTimeout === null) {
-      reconnectTimeout = setTimeout(() => {
-        reconnectTimeout = null;
-        connectTrackUpdateEvents(onMessageCallback, onOpenCallback);
-      }, 5000);
+    if (eventSource.readyState === EventSource.CLOSED) {
+      clearTimeout(retry);
+      retry = setTimeout(
+        () => connectTrackUpdateEvents(onMessageCallback, onOpenCallback),
+        5000,
+      );
     }
   };
-  return eventSource;
 }

@@ -2,11 +2,7 @@
   import type { ArtworkSearchResult, AudioCut, Track } from "$lib/types";
   import { onDestroy, onMount } from "svelte";
   import * as Dialog from "$lib/components/ui/dialog";
-  import {
-    updateTrack,
-    uploadTrack,
-    deleteTrack,
-  } from "$lib/services/trackClient";
+  import { updateTrack, deleteTrack } from "$lib/services/trackClient";
   import { preloadArtworkSearch } from "$lib/services/artworkClient";
   import { trackUpdatesConnectionStatus } from "$lib/services/trackEventsClient";
   import { toast } from "svelte-sonner";
@@ -15,49 +11,39 @@
   import { parseArtists } from "$lib/utils/formatters";
   import { categoryLabels, categoryNames } from "$lib/utils/categoryMarkers";
   import { Checkbox } from "$lib/components/ui/checkbox";
+  import { Button } from "$lib/components/ui/button";
+  import Save from "@lucide/svelte/icons/save";
+  import Trash2 from "@lucide/svelte/icons/trash-2";
 
   import ArtworkSearchModal from "./ArtworkSearchModal.svelte";
-  import TrackDeleteDialog from "./TrackDeleteDialog.svelte";
-  import TrackMetadataFooter from "./TrackMetadataFooter.svelte";
   import TrackMetadataForm from "./TrackMetadataForm.svelte";
   import TrackCutEditor from "./TrackCutEditor.svelte";
   import {
     buildTrackUpdatePayload,
     existingTitleSuggestions,
     formatArtistString,
-    isTrackMetadataFormValid,
     previewFilename,
     type ArtistRow,
   } from "./trackMetadataForm";
 
-  import type { AudioMetadata } from "$lib/utils/audioFileAnalyzer";
-
   let {
     open = $bindable(),
-    mode,
     track,
-    file,
     suggestedTitle,
     suggestedArtist,
     suggestedTags = [],
     sourceDuration,
     coverDataUrl,
-    metadata,
-    isDownload = false,
     onDownloadConfirm,
     onClose,
   }: {
     open: boolean;
-    mode: "edit" | "create";
     track?: Track;
-    file?: File;
     suggestedTitle?: string;
     suggestedArtist?: string;
     suggestedTags?: string[];
     sourceDuration?: number | null;
     coverDataUrl?: string | null;
-    metadata?: AudioMetadata;
-    isDownload?: boolean;
     onDownloadConfirm?: (
       title: string,
       artist: string,
@@ -68,7 +54,7 @@
   } = $props();
 
   let confirmDeleteOpen = $state(false);
-  let isUploading = $state(false);
+  let isSaving = $state(false);
   let artworkSearchOpen = $state(false);
   let selectedArtwork = $state<ArtworkSearchResult | null>(null);
   let cancelArtworkPreload: (() => void) | null = null;
@@ -81,11 +67,7 @@
   let cutValid = $state(true);
 
   const generatedFilename = $derived(
-    previewFilename(
-      artists,
-      title,
-      file?.name.toLowerCase() ?? track?.filename,
-    ),
+    previewFilename(artists, title, track?.filename),
   );
   const filenameBytes = $derived(
     new TextEncoder().encode(generatedFilename).length,
@@ -115,44 +97,40 @@
       filename: generatedFilename,
       artworkUrl: selectedArtwork?.image_url,
     }),
-    ...(mode === "edit" && tagsChanged ? { tags: selectedTags } : {}),
+    ...(track && tagsChanged ? { tags: selectedTags } : {}),
     ...(cut ? { remove_section: cut } : {}),
   });
   const isFormValid = $derived(
-    isTrackMetadataFormValid({
-      mode,
-      title,
-      primaryArtist: artists[0]?.value,
-      renameFile,
-      filenameTooLong: isFilenameTooLong,
-    }),
+    title.trim().length > 0 &&
+      !!artists[0]?.value.trim() &&
+      (track ? !renameFile || !isFilenameTooLong : !isFilenameTooLong),
   );
   const hasSavableChanges = $derived(
     isFormValid &&
       cutValid &&
-      (mode === "create" || Object.keys(updatePayload).length > 0),
+      (!track || Object.keys(updatePayload).length > 0),
   );
   const downloadUnavailable = $derived(
-    isDownload && $trackUpdatesConnectionStatus !== "connected",
+    !track && $trackUpdatesConnectionStatus !== "connected",
+  );
+  const saveTitle = $derived(
+    !isFormValid
+      ? "Please fill in required fields (title and primary artist)"
+      : !cutValid
+        ? "Confirm or discard the audio cut before saving"
+        : !hasSavableChanges
+          ? "No changes to save"
+          : "Save",
   );
 
   const fallbackArtworkUrl = $derived.by(() => {
-    if (mode === "edit" && track?.has_cover) {
-      return track.cover_original_url;
-    }
-    if (mode === "create") {
-      return coverDataUrl ?? null;
-    }
-    return null;
+    if (track) return track.has_cover ? track.cover_original_url : null;
+    return coverDataUrl ?? null;
   });
 
   const fallbackArtworkAlt = $derived.by(() => {
-    if (mode === "edit") {
-      return track?.has_cover ? "Track cover" : "No cover";
-    }
-    if (coverDataUrl) {
-      return isDownload ? "Track thumbnail" : "Extracted cover art";
-    }
+    if (track) return track.has_cover ? "Track cover" : "No cover";
+    if (coverDataUrl) return "Track thumbnail";
     return "No cover";
   });
 
@@ -166,29 +144,23 @@
 
   function resetState() {
     selectedArtwork = null;
-    renameFile = mode === "edit";
-    if (mode === "edit" && track) {
+    renameFile = !!track;
+    if (track) {
       title = track.title;
       artists = artistRows(track.artist);
-      selectedTags = (track.tags ?? [])
+      selectedTags = track.tags
         .map((tag) => tag.name)
         .filter((tag) => categoryNames.includes(tag));
-    } else if (mode === "create" && isDownload) {
+    } else {
       title = suggestedTitle ?? "";
       artists = artistRows(suggestedArtist);
       selectedTags = suggestedTags.filter((tag) => categoryNames.includes(tag));
-    } else if (mode === "create" && file) {
-      title =
-        suggestedTitle || metadata?.title || file.name.replace(/\.[^/.]+$/, "");
-      artists = artistRows(
-        suggestedArtist?.trim() ? suggestedArtist : metadata?.artist,
-      );
     }
   }
 
   onMount(() => {
     resetState();
-    if (mode === "edit" && track) {
+    if (track) {
       cancelArtworkPreload = preloadArtworkSearch({
         title: track.title,
         artist: track.artist,
@@ -213,9 +185,7 @@
   function closeModal() {
     cancelArtworkPreload?.();
     hideModal();
-    if (onClose) {
-      onClose();
-    }
+    onClose?.();
   }
 
   function addArtist() {
@@ -229,20 +199,18 @@
   }
 
   async function handleSave() {
-    if (!hasSavableChanges || isUploading || downloadUnavailable) return;
-    if (mode === "edit") {
+    if (!hasSavableChanges || isSaving || downloadUnavailable) return;
+    if (track) {
       await handleUpdate();
-    } else if (isDownload) {
-      await handleDownloadConfirm();
     } else {
-      await handleUpload();
+      await handleDownloadConfirm();
     }
   }
 
   async function handleDownloadConfirm() {
     if (!onDownloadConfirm) return;
 
-    isUploading = true;
+    isSaving = true;
     try {
       await onDownloadConfirm(
         title,
@@ -255,35 +223,14 @@
       console.error("Error confirming download:", error);
       toast.error("Failed to start download");
     } finally {
-      isUploading = false;
-    }
-  }
-
-  async function handleUpload() {
-    if (!file) return;
-
-    isUploading = true;
-    try {
-      await uploadTrack(
-        file,
-        title,
-        currentArtistString,
-        selectedArtwork?.image_url,
-      );
-      toast.success("File uploaded successfully");
-      hideModal();
-    } catch (error) {
-      console.error("Error uploading file:", error);
-      toast.error("Failed to upload file");
-    } finally {
-      isUploading = false;
+      isSaving = false;
     }
   }
 
   async function handleUpdate() {
     if (!track) return;
 
-    isUploading = true;
+    isSaving = true;
     try {
       const result = await updateTrack(track.id, updatePayload);
       if (result.status === "queued") {
@@ -294,7 +241,7 @@
       console.error("Error updating track:", error);
       toast.error("Failed to update track");
     } finally {
-      isUploading = false;
+      isSaving = false;
     }
   }
 
@@ -304,7 +251,7 @@
     try {
       await deleteTrack(track.id);
       confirmDeleteOpen = false;
-      hideModal();
+      closeModal();
     } catch (error) {
       console.error("Error deleting track:", error);
       toast.error(
@@ -312,31 +259,27 @@
       );
     }
   }
-
-  function handleArtworkSelect(result: ArtworkSearchResult) {
-    selectedArtwork = result;
-  }
 </script>
 
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <Dialog.Content
     class="max-h-[95vh] overflow-y-auto sm:max-w-[700px] lg:max-w-[1000px]"
   >
+    <Dialog.Title class="sr-only">
+      {track ? "Edit track" : "Add track"}
+    </Dialog.Title>
     <TrackMetadataForm
-      {mode}
       {track}
-      {file}
-      {metadata}
       {sourceDuration}
-      artistCounts={isDownload ? $artistCountsStore : {}}
-      titleSuggestions={isDownload
-        ? existingTitleSuggestions(
+      artistCounts={track ? {} : $artistCountsStore}
+      titleSuggestions={track
+        ? []
+        : existingTitleSuggestions(
             title,
             artists,
             sourceDuration,
             $trackStore.tracks,
-          )
-        : []}
+          )}
       bind:title
       bind:renameFile
       bind:artists
@@ -352,7 +295,7 @@
       onRemoveArtist={removeArtist}
     />
 
-    {#if isDownload}
+    {#if !track}
       <div class="text-muted-foreground space-y-1 text-sm" role="note">
         <p>
           Review artist credits and recording markers such as Acoustic or Live.
@@ -378,57 +321,84 @@
       {/if}
     {/if}
 
-    {#if isDownload || mode === "edit"}
-      <fieldset class="space-y-2">
-        <legend class="text-sm font-medium">Categories</legend>
-        <div class="flex flex-wrap gap-4">
-          {#each categoryNames as tag (tag)}
-            <div class="flex items-center gap-2">
-              <Checkbox
-                id="{isDownload ? 'download' : 'track'}-category-{tag}"
-                checked={selectedTags.includes(tag)}
-                onCheckedChange={(checked) => {
-                  selectedTags = checked
-                    ? [...selectedTags, tag]
-                    : selectedTags.filter((value) => value !== tag);
-                }}
-              />
-              <label
-                for="{isDownload ? 'download' : 'track'}-category-{tag}"
-                class="text-sm"
-              >
-                {categoryLabels[tag]}
-              </label>
-            </div>
-          {/each}
-        </div>
-      </fieldset>
-    {/if}
+    <fieldset class="space-y-2">
+      <legend class="text-sm font-medium">Categories</legend>
+      <div class="flex flex-wrap gap-4">
+        {#each categoryNames as tag (tag)}
+          <div class="flex items-center gap-2">
+            <Checkbox
+              id="{track ? 'track' : 'download'}-category-{tag}"
+              checked={selectedTags.includes(tag)}
+              onCheckedChange={(checked) => {
+                selectedTags = checked
+                  ? [...selectedTags, tag]
+                  : selectedTags.filter((value) => value !== tag);
+              }}
+            />
+            <label
+              for="{track ? 'track' : 'download'}-category-{tag}"
+              class="text-sm"
+            >
+              {categoryLabels[tag]}
+            </label>
+          </div>
+        {/each}
+      </div>
+    </fieldset>
 
-    {#if mode === "edit" && track && $permissionsStore.can_write_music_files}
+    {#if track && $permissionsStore.can_write_music_files}
       <TrackCutEditor
         {track}
         onChange={(nextCut, valid) => {
           cut = nextCut;
           cutValid = valid;
         }}
-        disabled={isUploading}
+        disabled={isSaving}
       />
     {/if}
 
-    <TrackMetadataFooter
-      {mode}
-      canDelete={$permissionsStore.can_write_music_files}
-      {isUploading}
-      {isFormValid}
-      {hasSavableChanges}
-      saveDisabled={downloadUnavailable}
-      hasCut={cut !== null}
-      {cutValid}
-      onCancel={closeModal}
-      onSave={handleSave}
-      onDeleteClick={() => (confirmDeleteOpen = true)}
-    />
+    <Dialog.Footer class="!justify-between">
+      <div class="mr-auto">
+        {#if track && $permissionsStore.can_write_music_files}
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => (confirmDeleteOpen = true)}
+            disabled={isSaving}
+            title="Delete track"
+            class="border-destructive/20 text-destructive hover:bg-destructive hover:text-destructive-foreground"
+          >
+            <Trash2 class="mr-2 h-4 w-4" />
+            Delete
+          </Button>
+        {/if}
+      </div>
+
+      <div class="flex gap-2">
+        <Button
+          variant="outline"
+          onclick={closeModal}
+          class="cursor-pointer"
+          disabled={isSaving}
+        >
+          Cancel
+        </Button>
+        <Button
+          onclick={handleSave}
+          variant={cut ? "destructive" : "default"}
+          disabled={!hasSavableChanges || isSaving || downloadUnavailable}
+          class="cursor-pointer"
+          title={downloadUnavailable ? "Waiting for live updates" : saveTitle}
+        >
+          {#if isSaving}
+            Saving...
+          {:else}
+            <Save class="mr-2 h-4 w-4" />
+            {cut ? "Save & cut" : "Save"}
+          {/if}
+        </Button>
+      </div>
+    </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
 
@@ -437,7 +407,23 @@
   {title}
   artist={currentArtistString}
   selectedUrl={selectedArtwork?.image_url ?? null}
-  onSelect={handleArtworkSelect}
+  onSelect={(result) => (selectedArtwork = result)}
 />
 
-<TrackDeleteDialog bind:open={confirmDeleteOpen} onDelete={handleDelete} />
+<Dialog.Root bind:open={confirmDeleteOpen}>
+  <Dialog.Content class="sm:max-w-[425px]">
+    <Dialog.Header>
+      <Dialog.Title>Are you sure?</Dialog.Title>
+      <Dialog.Description>
+        This action cannot be undone. This will permanently delete the track
+        from your library and remove the associated files from your system.
+      </Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Footer>
+      <Button variant="outline" onclick={() => (confirmDeleteOpen = false)}>
+        Cancel
+      </Button>
+      <Button variant="destructive" onclick={handleDelete}>Delete</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>

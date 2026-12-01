@@ -1,27 +1,17 @@
 <script lang="ts">
   import type { ArtworkSearchResult, Track } from "$lib/types";
-  import type { AudioMetadata } from "$lib/utils/audioFileAnalyzer";
   import { Input } from "$lib/components/ui/input";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Button } from "$lib/components/ui/button";
   import HelpCircle from "@lucide/svelte/icons/circle-question-mark";
   import Plus from "@lucide/svelte/icons/plus";
   import X from "@lucide/svelte/icons/x";
+  import { formatDuration } from "$lib/utils/formatters";
 
-  import ArtworkPickerButton from "./ArtworkPickerButton.svelte";
-  import FilenameDisplay from "./FilenameDisplay.svelte";
-  import {
-    displayedFilename,
-    artistSuggestions,
-    type ArtistRow,
-    type TrackMetadataMode,
-  } from "./trackMetadataForm";
+  import { artistSuggestions, type ArtistRow } from "./trackMetadataForm";
 
   let {
-    mode,
     track,
-    file,
-    metadata,
     sourceDuration,
     artistCounts = {},
     titleSuggestions = [],
@@ -39,10 +29,7 @@
     onAddArtist,
     onRemoveArtist,
   }: {
-    mode: TrackMetadataMode;
     track?: Track;
-    file?: File;
-    metadata?: AudioMetadata;
     sourceDuration?: number | null;
     artistCounts?: Record<string, number>;
     titleSuggestions?: string[];
@@ -62,17 +49,21 @@
   } = $props();
 
   const filename = $derived(
-    displayedFilename(mode, renameFile, generatedFilename, track),
+    track && !renameFile ? track.filename : generatedFilename,
+  );
+  const artworkUrl = $derived(
+    selectedArtwork?.thumbnail_url ??
+      fallbackArtworkUrl ??
+      "/images/no-cover.svg",
+  );
+  const artworkAlt = $derived(
+    selectedArtwork ? "Selected artwork" : fallbackArtworkAlt,
   );
   const duration = $derived(
-    mode === "create"
-      ? ((metadata?.duration as number | undefined) ??
-          (sourceDuration &&
-          Number.isFinite(sourceDuration) &&
-          sourceDuration > 0
-            ? sourceDuration
-            : undefined))
-      : track?.duration,
+    track?.duration ??
+      (sourceDuration && Number.isFinite(sourceDuration) && sourceDuration > 0
+        ? sourceDuration
+        : undefined),
   );
 </script>
 
@@ -95,12 +86,23 @@
 <div class="grid gap-6 py-6">
   <div class="grid grid-cols-1 gap-6 md:grid-cols-[200px_1fr]">
     <div class="space-y-3">
-      <ArtworkPickerButton
-        {selectedArtwork}
-        fallbackUrl={fallbackArtworkUrl}
-        fallbackAlt={fallbackArtworkAlt}
-        onOpen={onOpenArtwork}
-      />
+      <button
+        type="button"
+        class="bg-muted group relative aspect-square w-full overflow-hidden rounded-lg text-left"
+        onclick={onOpenArtwork}
+        title="Find artwork"
+      >
+        <img
+          src={artworkUrl}
+          alt={artworkAlt}
+          class="h-full w-full object-cover"
+        />
+        <div
+          class="bg-overlay/70 text-overlay-foreground absolute inset-x-0 bottom-0 px-3 py-2 text-center text-xs opacity-0 transition group-hover:opacity-100"
+        >
+          Find artwork
+        </div>
+      </button>
     </div>
 
     <div class="space-y-6">
@@ -205,11 +207,19 @@
         </div>
       </div>
 
-      <FilenameDisplay
-        {filename}
-        fileSize={mode === "create" ? file?.size : undefined}
-        {duration}
-      />
+      <div class="bg-muted space-y-2 rounded-lg p-3">
+        <div class="text-sm font-medium">Filename</div>
+        <div class="flex items-center justify-between">
+          <div class="text-muted-foreground font-mono text-sm">
+            {filename}
+          </div>
+          {#if duration !== undefined}
+            <div class="text-muted-foreground text-xs">
+              {formatDuration(duration)}
+            </div>
+          {/if}
+        </div>
+      </div>
 
       {#if isFilenameTooLong}
         <div
@@ -224,7 +234,7 @@
         </div>
       {/if}
 
-      {#if mode === "edit"}
+      {#if track}
         <div class="flex items-center space-x-2">
           <Checkbox id="rename-file" bind:checked={renameFile} />
           <label for="rename-file" class="text-sm">

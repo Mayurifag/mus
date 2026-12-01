@@ -7,7 +7,6 @@
 
   import AlertTriangle from "@lucide/svelte/icons/triangle-alert";
   import Play from "@lucide/svelte/icons/play";
-  import EffectMonitor from "$lib/components/debug/EffectMonitor.svelte";
   import ErrorItem from "$lib/components/domain/ErrorItem.svelte";
   import DownloadManager from "$lib/components/domain/DownloadManager.svelte";
   import ArtistLinks from "$lib/components/domain/ArtistLinks.svelte";
@@ -48,6 +47,9 @@
 
   onMount(async () => {
     erroredTracks = await fetchErroredTracks();
+  });
+
+  onMount(async () => {
     systemInfo = await fetchSystemInfo();
     ytDlpVersionStore.set(systemInfo.yt_dlp_version);
   });
@@ -76,9 +78,6 @@
     $trackStore.is_shuffle &&
       $trackStore.playHistory.length >= MIN_HISTORY_FOR_DEBUG,
   );
-
-  const shouldShowEffectsMonitor =
-    import.meta.env.VITE_EFFECTS_DEBUG === "true";
 
   const buildLabel = $derived.by(() => {
     const commit = systemInfo.commit_sha?.slice(0, 7);
@@ -131,7 +130,6 @@
       const history = $trackStore.playHistory;
       const currentPos = $trackStore.historyPosition;
 
-      // Create timeline from -5 to +5
       for (let offset = -5; offset <= 5; offset++) {
         const historyIndex = currentPos + offset;
         const track =
@@ -152,9 +150,7 @@
 </script>
 
 <div class="bg-card/50 flex h-full w-full flex-col backdrop-blur-sm">
-  <!-- Scrollable Content -->
   <div class="scrollbar-hidden flex-1 overflow-y-auto">
-    <!-- Download Manager -->
     <div class="border-border/30 border-b p-4">
       <DownloadManager />
     </div>
@@ -251,7 +247,6 @@
       </div>
     {/if}
 
-    <!-- Errors Section -->
     {#if erroredTracks.length > 0}
       <div class="border-border/30 border-b p-4">
         <h4
@@ -273,14 +268,12 @@
       </div>
     {/if}
 
-    <!-- Playback Debug Section -->
     {#if shouldShowDebugTimeline}
       <div class="border-border/30 border-b p-4">
         <h4 class="text-foreground mb-3 text-sm font-semibold">
           Playback Timeline
         </h4>
 
-        <!-- Timeline View -->
         <div class="space-y-1.5">
           {#each timelineItems as item (item.position)}
             {#if item.track || item.isCurrent}
@@ -289,7 +282,6 @@
                   ? 'bg-accent/10'
                   : 'hover:bg-muted/30'}"
               >
-                <!-- Pointer -->
                 <div class="w-3 text-center">
                   {#if item.isCurrent}
                     <Play class="text-accent h-3 w-3" />
@@ -298,7 +290,6 @@
                   {/if}
                 </div>
 
-                <!-- Track Info -->
                 <div
                   class="flex-1 truncate {item.isCurrent
                     ? 'text-accent font-medium'
@@ -319,12 +310,6 @@
             {/if}
           {/each}
         </div>
-      </div>
-    {/if}
-
-    {#if shouldShowEffectsMonitor}
-      <div class="p-4">
-        <EffectMonitor />
       </div>
     {/if}
   </div>

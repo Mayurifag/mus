@@ -1,7 +1,7 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
-use anyhow::{anyhow, Result};
-use reqwest::{redirect::Policy, Url};
+use anyhow::{Result, anyhow};
+use reqwest::{Url, redirect::Policy};
 use tempfile::TempPath;
 use tokio::{fs, io::AsyncWriteExt, process::Command};
 

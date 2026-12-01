@@ -1,10 +1,10 @@
 use std::path::Path;
 
 use axum::{
-    extract::{Path as AxumPath, State},
     Json,
+    extract::{Path as AxumPath, State},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::fs;
 
 use crate::{
@@ -15,8 +15,8 @@ use crate::{
     events::broadcast,
     files::{can_write, file_content_hash, file_signature, inode},
     media::{
-        extract_cover, prepare_audio_update, read_cut_source, read_metadata, validate_cut,
-        AudioUpdate,
+        AudioUpdate, extract_cover, prepare_audio_update, read_cut_source, read_metadata,
+        validate_cut,
     },
     models::{TrackDto, TrackUpdate},
     state::AppState,

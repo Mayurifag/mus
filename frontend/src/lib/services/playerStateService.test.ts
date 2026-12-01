@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { get } from "svelte/store";
+import { get, writable } from "svelte/store";
 import { trackStore } from "$lib/stores/trackStore";
 import type { AudioService } from "$lib/services/AudioService";
 import type { Track } from "$lib/types";
@@ -24,7 +24,8 @@ function track(id: string): Track {
     has_cover: false,
     cover_small_url: null,
     cover_original_url: null,
-    hls_url: `/api/v1/tracks/${id}/hls/index.m3u8`,
+    opus_url: `/api/v1/tracks/${id}/opus-96k-v1.opus`,
+    tags: [],
   };
 }
 
@@ -66,11 +67,11 @@ describe("playerStateService", () => {
   it("saves one global player state payload for the current track", () => {
     const currentTrack = track("2");
     const audioService = {
-      currentTime: 12.25,
-      volume: 0.4,
-      isMuted: false,
-      isPlaying: true,
-      isRepeat: true,
+      currentTimeStore: writable(12.25),
+      volumeStore: writable(0.4),
+      isMutedStore: writable(false),
+      isPlayingStore: writable(true),
+      isRepeatStore: writable(true),
     } as unknown as AudioService;
 
     savePlayerState(audioService, currentTrack, true);
