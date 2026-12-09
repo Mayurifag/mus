@@ -58,11 +58,8 @@ pub async fn read_metadata(path: &Path) -> Result<MediaMetadata> {
             "error",
             "-print_format",
             "json",
-            "-show_format",
-            "-select_streams",
-            "v",
             "-show_entries",
-            "stream=index",
+            "format=duration:format_tags=title,artist:stream=codec_type:stream_tags=title,artist",
         ])
         .arg(path);
     let output = run_command_output(command, Duration::from_secs(30)).await?;
@@ -77,10 +74,25 @@ pub async fn read_metadata(path: &Path) -> Result<MediaMetadata> {
         });
     }
     let data: Value = serde_json::from_slice(&output.stdout)?;
-    let format = data.get("format").unwrap_or(&Value::Null);
-    let tags = format.get("tags").unwrap_or(&Value::Null);
-    let title = tags.get("title").and_then(Value::as_str);
-    let artist = tags.get("artist").and_then(Value::as_str);
+    let format = &data["format"];
+    let streams = data["streams"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let audio = streams
+        .iter()
+        .find(|stream| stream["codec_type"] == "audio");
+    let tag = |name: &str| {
+        [Some(&format["tags"]), audio.map(|stream| &stream["tags"])]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .flat_map(|tags| tags.iter())
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.as_str())
+    };
+    let title = tag("title");
+    let artist = tag("artist");
     Ok(MediaMetadata {
         title: normalize_text(title.unwrap_or_else(|| {
             path.file_stem()
@@ -94,9 +106,7 @@ pub async fn read_metadata(path: &Path) -> Result<MediaMetadata> {
             .and_then(parse_duration_seconds)
             .unwrap_or(0),
         has_artist: artist.is_some(),
-        has_video: data["streams"]
-            .as_array()
-            .is_some_and(|streams| !streams.is_empty()),
+        has_video: streams.iter().any(|stream| stream["codec_type"] == "video"),
     })
 }
 

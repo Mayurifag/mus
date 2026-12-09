@@ -47,7 +47,9 @@ RUN group_name="$(awk -F: -v gid="$GROUP_ID" '$3 == gid { print $1; exit }' /etc
     && chown -R appuser:"$group_name" /app $DATA_DIR_PATH /home/appuser /cargo /usr/local/cargo \
     && echo "appuser ALL=(ALL) NOPASSWD: /bin/chown -R appuser* /app/target* /cargo*" >> /etc/sudoers
 
-RUN rustup component add rustfmt clippy \
+RUN --mount=type=bind,source=backend/requirements.txt,target=/requirements.txt \
+    rustup component add rustfmt clippy \
+    && python3 -m pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: --require-hashes -r /requirements.txt \
     && XDG_CACHE_HOME=/root/.cache python3 -m pip --disable-pip-version-check uninstall --root-user-action=ignore --yes pip
 
 COPY --from=reflex-builder /go/bin/reflex /usr/local/bin/reflex

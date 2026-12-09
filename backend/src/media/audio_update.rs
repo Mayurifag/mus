@@ -73,12 +73,6 @@ impl PreparedAudioUpdate<'_> {
             let staged = self.staged;
             tokio::task::spawn_blocking(move || {
                 if let Some(staged) = staged {
-                    if let Some(modified) = modified {
-                        std::fs::set_times(
-                            &staged,
-                            std::fs::FileTimes::new().set_modified(modified),
-                        )?;
-                    }
                     publish_updated_file(&staged, &original, &destination, modified, &cache_dir)
                 } else {
                     move_path_and_touch(&original, &destination, modified)
@@ -168,13 +162,20 @@ pub(crate) async fn prepare_audio_update<'a>(
 
     let modified = update.update_mtime.then(SystemTime::now);
     let staged = if media_changed {
-        Some(if let Some(cut) = update.remove_section {
-            cut_audio_to_temp(path, cache_dir, &update, cut).await?
-        } else if supports_id3(path) {
-            rewrite_to_temp(path, cache_dir, &update).await?
-        } else {
-            rewrite_audio_to_temp(path, cache_dir, &update).await?
-        })
+        Some(
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ogg"))
+            {
+                rewrite_ogg_to_temp(path, cache_dir, &update).await?
+            } else if let Some(cut) = update.remove_section {
+                cut_audio_to_temp(path, cache_dir, &update, cut).await?
+            } else if supports_id3(path) {
+                rewrite_to_temp(path, cache_dir, &update).await?
+            } else {
+                rewrite_audio_to_temp(path, cache_dir, &update).await?
+            },
+        )
     } else {
         None
     };
@@ -270,6 +271,36 @@ pub async fn write_audio_cover(path: &Path, cache_dir: &Path, jpeg_path: &Path) 
     Ok(())
 }
 
+async fn rewrite_ogg_to_temp(
+    path: &Path,
+    cache_dir: &Path,
+    update: &AudioUpdate<'_>,
+) -> Result<TempPath> {
+    let (tmp, mode) = if let Some(cut) = update.remove_section {
+        (
+            cut_audio_to_temp(path, cache_dir, update, cut).await?,
+            "cut",
+        )
+    } else {
+        (staging_file(cache_dir, "audio", path).await?, "edit")
+    };
+    let mut command = Command::new("python3");
+    command
+        .args(["-I", "-c", include_str!("audio_update/ogg.py")])
+        .arg(path)
+        .arg(&tmp)
+        .arg(mode)
+        .arg(update.cover_jpeg_path.unwrap_or(Path::new("")))
+        .arg(serde_json::json!({"title": update.title, "artist": update.artist}).to_string());
+    anyhow::ensure!(
+        run_command_status(command, Duration::from_secs(300))
+            .await?
+            .success(),
+        "failed to update Ogg comments"
+    );
+    Ok(tmp)
+}
+
 async fn rewrite_audio_to_temp(
     path: &Path,
     cache_dir: &Path,
@@ -280,24 +311,21 @@ async fn rewrite_audio_to_temp(
     command.args(["-y", "-i"]).arg(path);
     if let Some(jpeg_path) = update.cover_jpeg_path {
         command.args(["-i"]).arg(jpeg_path);
-    }
-    command.args(["-map", "0", "-map_metadata", "0", "-c", "copy"]);
-    if update.cover_jpeg_path.is_some() {
         command.args([
             "-map",
-            "1",
-            "-c:v",
-            "mjpeg",
-            "-disposition:v",
+            "1:v:0",
+            "-map",
+            "0",
+            "-map",
+            "-0:disp:attached_pic?",
+            "-disposition:v:0",
             "attached_pic",
         ]);
+    } else {
+        command.args(["-map", "0"]);
     }
-    if let Some(title) = update.title {
-        command.arg("-metadata").arg(format!("title={title}"));
-    }
-    if let Some(artist) = update.artist {
-        command.arg("-metadata").arg(format!("artist={artist}"));
-    }
+    command.args(["-map_metadata", "0", "-c", "copy"]);
+    set_ffmpeg_tags(&mut command, update);
     command
         .arg(&tmp)
         .stdout(Stdio::null())
@@ -311,6 +339,15 @@ async fn rewrite_audio_to_temp(
         Ok(tmp)
     } else {
         Err(anyhow!("ffmpeg failed to rewrite audio"))
+    }
+}
+
+fn set_ffmpeg_tags(command: &mut Command, update: &AudioUpdate<'_>) {
+    for (name, value) in [("title", update.title), ("artist", update.artist)] {
+        if let Some(value) = value {
+            let tag = format!("{name}={value}");
+            command.args(["-metadata", &tag, "-metadata:s:a:0", &tag]);
+        }
     }
 }
 

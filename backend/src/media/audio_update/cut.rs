@@ -7,7 +7,7 @@ use id3::{TagLike, Version};
 use tempfile::TempPath;
 use tokio::process::Command;
 
-use super::{AudioUpdate, staging_file};
+use super::{AudioUpdate, set_ffmpeg_tags, staging_file};
 use crate::{
     media::{
         cut::{cut_filter, read_cut_source, validate_cut},
@@ -35,7 +35,12 @@ pub(super) async fn cut_audio_to_temp(
         .args(["-v", "error", "-nostdin", "-y", "-i"])
         .arg(path);
     let id3 = supports_id3(path);
-    if !id3 && let Some(cover) = update.cover_jpeg_path {
+    let stream_cover = if id3 || ext == "ogg" {
+        None
+    } else {
+        update.cover_jpeg_path
+    };
+    if let Some(cover) = stream_cover {
         command.arg("-i").arg(cover);
     }
     command.args([
@@ -44,10 +49,10 @@ pub(super) async fn cut_audio_to_temp(
         "-map",
         "[out]",
     ]);
-    if ext != "wav" {
+    if ext != "wav" && ext != "ogg" {
         command.args([
             "-map",
-            if !id3 && update.cover_jpeg_path.is_some() {
+            if stream_cover.is_some() {
                 "1:v:0"
             } else {
                 "0:v?"
@@ -95,15 +100,8 @@ pub(super) async fn cut_audio_to_temp(
         }
         _ => return Err(anyhow!("Cutting this audio format is not supported")),
     }
-    if let Some(title) = update.title {
-        command.arg("-metadata").arg(format!("title={title}"));
-        command.arg("-metadata:s:a:0").arg(format!("title={title}"));
-    }
-    if let Some(artist) = update.artist {
-        command.arg("-metadata").arg(format!("artist={artist}"));
-        command
-            .arg("-metadata:s:a:0")
-            .arg(format!("artist={artist}"));
+    if ext != "ogg" {
+        set_ffmpeg_tags(&mut command, update);
     }
     let tmp = staging_file(cache_dir, "cut", path).await?;
     command

@@ -32,7 +32,9 @@ RUN apk add --no-cache \
         libatomic \
         libstdc++ \
         su-exec \
-    && mkdir -p /app_data/.cache/covers \
+    && mkdir -p /app_data/.cache/covers
+RUN --mount=type=bind,source=backend/requirements.txt,target=/requirements.txt \
+    python3 -m pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: --require-hashes -r /requirements.txt \
     && python3 -m pip --disable-pip-version-check uninstall --root-user-action=ignore --yes pip
 
 FROM runtime-base AS downloader

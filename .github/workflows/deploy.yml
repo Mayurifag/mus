@@ -84,7 +84,7 @@ jobs:
           # Match the production Dockerfile and .dockerignore inputs.
           if [ -n "$released_sha" ] && git cat-file -e "$released_sha^{commit}" 2>/dev/null &&
             git diff --quiet "$released_sha" "$commit_sha" -- \
-              .dockerignore frontend/ backend/Cargo.toml backend/Cargo.lock backend/src/ \
+              .dockerignore frontend/ backend/Cargo.toml backend/Cargo.lock backend/requirements.txt backend/src/ \
               docker/production/production.Dockerfile docker/production/production.Dockerfile.dockerignore \
               docker/production/entrypoint.sh docker/yt-dlp.conf \
               ':(exclude,glob)backend/src/**/tests.rs' ':(exclude,glob)backend/src/**/*_tests.rs' \

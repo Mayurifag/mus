@@ -67,7 +67,11 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cargo-native-${{ hashFiles('backend/rust-toolchain.toml', 'backend/Cargo.lock') }}-
             ${{ runner.os }}-${{ runner.arch }}-cargo-native-${{ hashFiles('backend/rust-toolchain.toml') }}-
       - name: Run backend CI
-        run: make BACKEND_RUN="cd backend &&" back-ci
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mus-python"
+          . "$RUNNER_TEMP/mus-python/bin/activate"
+          pip install --only-binary=:all: --require-hashes -r backend/requirements.txt
+          make BACKEND_RUN="cd backend &&" back-ci
 
   frontend:
     runs-on: ubuntu-latest

@@ -12,7 +12,7 @@ use id3::{
 };
 use mus_backend::media::{
     AudioUpdate, CutPreview, apply_audio_update, extract_cover, preview_cut, read_cut_source,
-    standardize_audio_tags, write_audio_tags,
+    standardize_audio_tags, write_audio_cover, write_audio_tags,
 };
 use mus_backend::models::AudioCut;
 use serde_json::Value;
@@ -133,7 +133,7 @@ fn create_jpeg(path: &Path) {
             "-f",
             "lavfi",
             "-i",
-            "color=c=green:s=32x32:d=0.1",
+            "color=c=green:s=64x64:d=0.1",
             "-frames:v",
             "1",
             "-c:v",
@@ -360,9 +360,86 @@ async fn combined_audio_update_publishes_tags_cover_rename_and_mtime() {
     let data = probe(&target_path);
     assert_eq!(data["format"]["tags"]["title"], "New title");
     assert_eq!(data["format"]["tags"]["artist"], "New artist");
-    assert_has_attached_cover(&data);
+    let covers: Vec<_> = data["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|stream| stream["disposition"]["attached_pic"] == 1)
+        .collect();
+    assert_eq!(covers.len(), 1);
+    assert_eq!(covers[0]["width"], 64);
     assert_no_mus_files(&music_dir);
     assert!(fs::read_dir(&cache_dir).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn ogg_comments_and_artwork_survive_edits_and_cuts() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("song.ogg");
+    run(Command::new("ffmpeg")
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1",
+            "-c:a",
+            "libopus",
+            "-metadata",
+            "TITLE=Original",
+            "-metadata",
+            "ARTIST=Singer",
+        ])
+        .arg(&path));
+    let metadata = mus_backend::media::read_metadata(&path).await.unwrap();
+    assert_eq!(metadata.title, "Original");
+    assert_eq!(metadata.artist, "Singer");
+    assert!(!metadata.has_video);
+    let cache = tmp.path().join("cache");
+    let cover = tmp.path().join("cover.jpg");
+    create_jpeg(&cover);
+    let before = decoded_samples(&path);
+    write_audio_cover(&path, &cache, &cover).await.unwrap();
+    write_audio_tags(&path, &cache, "New title", "New artist")
+        .await
+        .unwrap();
+    assert_eq!(decoded_samples(&path), before);
+    let metadata = mus_backend::media::read_metadata(&path).await.unwrap();
+    assert_eq!(metadata.title, "New title");
+    assert_eq!(metadata.artist, "New artist");
+    assert!(metadata.has_video);
+    let replacement_cover = tmp.path().join("replacement.jpg");
+    run(Command::new("ffmpeg")
+        .args(["-f", "lavfi", "-i", "color=red:s=32x32", "-frames:v", "1"])
+        .arg(&replacement_cover));
+    for replacement in [None, Some(replacement_cover.as_path())] {
+        apply_audio_update(
+            &path,
+            &cache,
+            AudioUpdate {
+                cover_jpeg_path: replacement,
+                ..cut_update(AudioCut {
+                    start_seconds: 0.1,
+                    end_seconds: 0.3,
+                })
+            },
+        )
+        .await
+        .unwrap();
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args(["-map", "0:v", "-c", "copy", "-f", "image2pipe", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            output.stdout,
+            fs::read(replacement.unwrap_or(&cover)).unwrap()
+        );
+        let metadata = mus_backend::media::read_metadata(&path).await.unwrap();
+        assert_eq!(metadata.title, "New title");
+        assert_eq!(metadata.artist, "New artist");
+    }
 }
 
 #[tokio::test]
