@@ -867,6 +867,15 @@ describe("trackStore", () => {
       trackStore.setTracks(mockTracks);
     });
 
+    it("returns to the song that was playing when shuffle was enabled", () => {
+      trackStore.nextTrack();
+      expect(get(trackStore).currentTrack).toBe(mockTracks[1]);
+      trackStore.toggleShuffle();
+      trackStore.nextTrack();
+      trackStore.previousTrack();
+      expect(get(trackStore).currentTrack).toBe(mockTracks[1]);
+    });
+
     it("should clear history when disabling shuffle via toggleShuffle", () => {
       // Enable shuffle and build some history
       trackStore.setShuffle(true);

@@ -91,9 +91,12 @@ export const clearShuffleHistory = (
   state: TrackState,
   newShuffleState: boolean,
 ): Partial<TrackState> => {
-  const isDisablingShuffle = state.is_shuffle && !newShuffleState;
-
-  if (isDisablingShuffle && state.currentTrackId) {
+  if (
+    state.is_shuffle !== newShuffleState &&
+    state.currentTrackId !== null &&
+    (!newShuffleState ||
+      state.playHistoryIds[state.historyPosition] !== state.currentTrackId)
+  ) {
     return {
       is_shuffle: newShuffleState,
       playHistoryIds: [state.currentTrackId],
