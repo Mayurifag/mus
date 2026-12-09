@@ -4,6 +4,7 @@
     categoryCountsStore,
     trackStore,
   } from "$lib/stores/trackStore";
+  import { audioServiceStore } from "$lib/stores/audioServiceStore";
 
   import AlertTriangle from "@lucide/svelte/icons/triangle-alert";
   import Play from "@lucide/svelte/icons/play";
@@ -27,7 +28,7 @@
   import { toast } from "svelte-sonner";
   import { ytDlpVersionStore } from "$lib/stores/systemStore";
 
-  const MIN_HISTORY_FOR_DEBUG = 2;
+  const HISTORY_RADIUS = 5;
 
   let erroredTracks = $state<Track[]>([]);
   let systemInfo = $state<SystemInfo>({
@@ -74,9 +75,8 @@
     erroredTracks = erroredTracks.filter((track) => track.id !== trackId);
   }
 
-  const shouldShowDebugTimeline = $derived(
-    $trackStore.is_shuffle &&
-      $trackStore.playHistory.length >= MIN_HISTORY_FOR_DEBUG,
+  const showTimeline = $derived(
+    $trackStore.is_shuffle && $trackStore.playHistory.length > 1,
   );
 
   const buildLabel = $derived.by(() => {
@@ -119,34 +119,21 @@
     trackStore.clearCategoryFilter();
   }
 
-  const timelineItems = $derived.by(() => {
-    const items: Array<{
-      track: Track | null;
-      isCurrent: boolean;
-      position: number;
-    }> = [];
+  const timelineStart = $derived(
+    Math.max(0, $trackStore.historyPosition - HISTORY_RADIUS),
+  );
+  const timelineTracks = $derived(
+    $trackStore.playHistory.slice(
+      timelineStart,
+      $trackStore.historyPosition + HISTORY_RADIUS + 1,
+    ),
+  );
 
-    if ($trackStore.is_shuffle) {
-      const history = $trackStore.playHistory;
-      const currentPos = $trackStore.historyPosition;
-
-      for (let offset = -5; offset <= 5; offset++) {
-        const historyIndex = currentPos + offset;
-        const track =
-          historyIndex >= 0 && historyIndex < history.length
-            ? history[historyIndex]
-            : null;
-
-        items.push({
-          track,
-          isCurrent: offset === 0,
-          position: offset,
-        });
-      }
-    }
-
-    return items;
-  });
+  function playTimelineTrack(track: Track, position: number) {
+    const alreadySelected = track.id === $trackStore.currentTrackId;
+    trackStore.playHistoryTrack(position);
+    if (alreadySelected) $audioServiceStore?.play();
+  }
 </script>
 
 <div class="bg-card/50 flex h-full w-full flex-col backdrop-blur-sm">
@@ -268,46 +255,37 @@
       </div>
     {/if}
 
-    {#if shouldShowDebugTimeline}
+    {#if showTimeline}
       <div class="border-border/30 border-b p-4">
         <h4 class="text-foreground mb-3 text-sm font-semibold">
           Playback Timeline
         </h4>
 
         <div class="space-y-1.5">
-          {#each timelineItems as item (item.position)}
-            {#if item.track || item.isCurrent}
-              <div
-                class="flex items-center gap-3 rounded-md px-2 py-1 text-xs transition-colors {item.isCurrent
-                  ? 'bg-accent/10'
-                  : 'hover:bg-muted/30'}"
+          {#each timelineTracks as track, index (timelineStart + index)}
+            {@const position = timelineStart + index}
+            {@const isCurrent = position === $trackStore.historyPosition}
+            <div
+              class="rounded-md px-2 py-1 text-xs {isCurrent
+                ? 'bg-accent/10'
+                : ''}"
+            >
+              <button
+                type="button"
+                aria-label="Play {track.title}"
+                aria-current={isCurrent ? "true" : undefined}
+                class="hover:text-accent focus-visible:ring-accent flex w-full cursor-pointer items-center gap-3 rounded-sm text-left transition-colors focus-visible:ring-1 focus-visible:outline-none {isCurrent
+                  ? 'text-accent font-medium'
+                  : 'text-muted-foreground'}"
+                onclick={() => playTimelineTrack(track, position)}
               >
-                <div class="w-3 text-center">
-                  {#if item.isCurrent}
-                    <Play class="text-accent h-3 w-3" />
-                  {:else}
-                    <span class="text-muted-foreground/40">•</span>
-                  {/if}
-                </div>
-
-                <div
-                  class="flex-1 truncate {item.isCurrent
-                    ? 'text-accent font-medium'
-                    : 'text-muted-foreground'}"
-                >
-                  {#if item.track}
-                    <span class="block truncate">
-                      {item.track.title}
-                    </span>
-                    <span class="block truncate text-xs opacity-70">
-                      <ArtistLinks artist={item.track.artist} />
-                    </span>
-                  {:else}
-                    <span class="italic opacity-50">No track</span>
-                  {/if}
-                </div>
+                <Play class="h-3 w-3 shrink-0" />
+                <span class="truncate">{track.title}</span>
+              </button>
+              <div class="text-muted-foreground truncate pl-6">
+                <ArtistLinks artist={track.artist} />
               </div>
-            {/if}
+            </div>
           {/each}
         </div>
       </div>

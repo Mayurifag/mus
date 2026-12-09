@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { get } from "svelte/store";
+import { tick } from "svelte";
 import RightSidebar from "./RightSidebar.svelte";
 import { handleMusEvent } from "$lib/services/eventHandlerService";
 import { trackStore } from "$lib/stores/trackStore";
@@ -45,8 +46,7 @@ describe("RightSidebar", () => {
     trackUpdatesConnectionStatus.set("disconnected");
   });
 
-  it("should render Lucide Play icon in timeline when shuffle is enabled", () => {
-    // Setup mock track data
+  it("plays the selected occurrence in the shuffle timeline without discarding history", async () => {
     const mockTrack1: Track = {
       id: "1",
       title: "Test Track 1",
@@ -75,18 +75,37 @@ describe("RightSidebar", () => {
       tags: [],
     };
 
-    // Enable shuffle and set up play history with enough tracks
     trackStore.setTracks([mockTrack1, mockTrack2]);
     trackStore.toggleShuffle();
-    trackStore.playTrack(0);
-    trackStore.nextTrack(); // This should add to history
+    trackStore.nextTrack();
+    trackStore.nextTrack();
+    trackStore.nextTrack();
+    render(RightSidebar);
 
-    const { container } = render(RightSidebar);
+    const track1Entries = screen.getAllByRole("button", {
+      name: "Play Test Track 1",
+    });
+    const track2Entries = screen.getAllByRole("button", {
+      name: "Play Test Track 2",
+    });
+    expect(track2Entries[1]).toHaveAttribute("aria-current", "true");
+    const previousRequest = get(trackStore).playRequestId;
+    await fireEvent.click(track1Entries[1]);
+    expect(get(trackStore).currentTrack).toBe(mockTrack1);
+    expect(get(trackStore).playRequestId).toBe(previousRequest + 1);
+    expect(track1Entries[1]).toHaveAttribute("aria-current", "true");
 
-    // Check that the Play icon is rendered (it should have the lucide-play class)
-    const playIcon = container.querySelector('svg[class*="lucide-play"]');
-    expect(playIcon).toBeInTheDocument();
-    expect(playIcon).toHaveClass("h-3", "w-3", "text-accent");
+    trackStore.previousTrack();
+    expect(get(trackStore).currentTrack).toBe(mockTrack2);
+    trackStore.nextTrack();
+    trackStore.nextTrack();
+    await tick();
+    expect(get(trackStore).currentTrack).toBe(mockTrack2);
+    expect(track2Entries[1]).toHaveAttribute("aria-current", "true");
+
+    await fireEvent.click(track2Entries[0]);
+    expect(track2Entries[0]).toHaveAttribute("aria-current", "true");
+    expect(track2Entries[1]).not.toHaveAttribute("aria-current");
   });
 
   it("should render top artists and filter by artist", async () => {

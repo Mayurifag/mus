@@ -157,6 +157,18 @@ function createTrackStore() {
           playRequestId: state.playRequestId + 1,
         };
       }),
+    playHistoryTrack: (position: number) =>
+      update((state) => {
+        const id = state.playHistoryIds[position];
+        if (!state.is_shuffle || id === undefined) return state;
+        return {
+          ...state,
+          currentTrackId: id,
+          historyPosition: position,
+          playRequestId:
+            state.playRequestId + Number(id !== state.currentTrackId),
+        };
+      }),
     nextTrack: (play = false) =>
       update((state) => {
         if (state.tracks.length === 0) return state;

@@ -10,7 +10,6 @@ Primary goal: keep mus as a small, single-container music player/downloader whil
 - Add hotkeys for player controls and show hotkey hints on hover.
 - Add marquee/overflow behavior for long text where truncation hurts usability.
 - Render a play button under album cover in the track list.
-- Make shuffled history tracks playable from the playback timeline.
 - Consider a `Play next` action.
 
 ### Library Management
