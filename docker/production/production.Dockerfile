@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29.0
 
-FROM node:26.14.0-alpine3.24 AS frontend-builder
+FROM node:26.15.0-alpine3.25 AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 ENV VITE_INTERNAL_API_HOST=""
@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci --no-fund --prefer-offline
 COPY frontend/ ./
 RUN npm run build
 
-FROM rust:1.100.1-alpine3.24 AS backend-builder
+FROM rust:1.100.1-alpine3.25 AS backend-builder
 WORKDIR /app/backend
 RUN apk add --no-cache build-base
 COPY backend/Cargo.toml backend/Cargo.lock ./
@@ -23,7 +23,7 @@ RUN mkdir src \
 COPY backend/src ./src
 RUN cargo build --locked --release --offline
 
-FROM python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS runtime-base
+FROM python:3.15.3-alpine3.25@sha256:b46dfd4fb463bacd6f036b9d3aa7022cd407eefcee67e238ae25d8ce5817b4e3 AS runtime-base
 # Refresh Alpine packages regularly without reinstalling FFmpeg for every app change.
 ARG APK_CACHE_EPOCH
 RUN apk add --no-cache \

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29.0
 
-FROM node:26.14.0-alpine3.24
+FROM node:26.15.0-alpine3.25
 
 WORKDIR /app
 

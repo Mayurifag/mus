@@ -4,7 +4,7 @@
   "description": "E2E testing suite for mus",
   "type": "module",
   "engines": {
-    "node": ">=26.14.0"
+    "node": ">=26.15.0"
   },
   "scripts": {
     "test:e2e": "./run-tests.sh headless",
@@ -14,11 +14,11 @@
     "lint": "npx tsc --noEmit"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
-    "@types/node": "^26.6.11",
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "music-metadata": "^13.0.3"
+    "music-metadata": "^13.3.0"
   }
 }
