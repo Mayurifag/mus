@@ -14,8 +14,14 @@
   import { permissionsStore } from "$lib/stores/permissionsStore";
   import { browser } from "$app/env";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+  import Search from "@lucide/svelte/icons/search";
+  import X from "@lucide/svelte/icons/x";
+  import { Input } from "$lib/components/ui/input";
   import { clearArtistFilter } from "$lib/utils/artistFilterNavigation";
-  import { categoryLabels } from "$lib/utils/categoryMarkers";
+  import {
+    categoryLabels,
+    displayTrackTitle,
+  } from "$lib/utils/categoryMarkers";
 
   let { audioService }: { audioService?: AudioService } = $props();
 
@@ -25,14 +31,44 @@
   const selectedCategoryLabel = $derived(
     $category ? (categoryLabels[$category] ?? $category) : "",
   );
-  const trackIndexes = $derived(
+  const libraryIndexes = $derived(
     selectedTrackIndexes({
       tracks: $tracksStore,
       selectedArtist: $selectedArtistStore,
       selectedCategory: $category,
     }),
   );
-  const visibleTrackCount = $derived(trackIndexes.length);
+  let search = $state("");
+  const query = $derived(search.trim().toLowerCase());
+  const matches = $derived.by(() => {
+    if (!query) return null;
+    return new Set(
+      libraryIndexes.filter((index) => {
+        const track = $tracksStore[index];
+        return (
+          displayTrackTitle(track).toLowerCase().includes(query) ||
+          track.artist.toLowerCase().includes(query)
+        );
+      }),
+    );
+  });
+  const visibleTrackCount = $derived(matches?.size ?? libraryIndexes.length);
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let returnScrollY = 0;
+
+  function updateSearch(value: string) {
+    const previous = query;
+    search = value;
+    if (query === previous) return;
+    if (!previous) returnScrollY = window.scrollY;
+    const top = query ? 0 : returnScrollY;
+    void tick().then(() => window.scrollTo({ top }));
+  }
+
+  function clearSearch() {
+    updateSearch("");
+    searchInput?.focus({ preventScroll: true });
+  }
 
   const titleWidths = [7, 5, 9, 6, 8, 4, 10, 7.5];
   let placeholderCount = $state(1);
@@ -107,6 +143,35 @@
 </script>
 
 <div data-testid="track-list" aria-busy={$loading}>
+  <div
+    class="bg-background sticky top-(--safe-area-inset-top) z-20 -mt-2 flex items-center p-2"
+  >
+    <Search
+      class="text-muted-foreground pointer-events-none absolute left-5 size-4"
+    />
+    <Input
+      type="search"
+      aria-label="Search by title or artist"
+      placeholder="Search by title or artist"
+      class="bg-card h-11 rounded-xl px-10 [&::-webkit-search-cancel-button]:hidden"
+      disabled={$loading || !$tracksStore.length}
+      bind:ref={searchInput}
+      bind:value={() => search, updateSearch}
+      onkeydown={(event) => {
+        if (event.key === "Escape" && !event.isComposing) clearSearch();
+      }}
+    />
+    {#if search}
+      <button
+        type="button"
+        aria-label="Clear search"
+        class="text-muted-foreground hover:text-foreground focus-visible:ring-ring absolute right-2 grid size-11 cursor-pointer place-items-center rounded-xl focus-visible:ring-2"
+        onclick={clearSearch}
+      >
+        <X class="size-5" />
+      </button>
+    {/if}
+  </div>
   {#if $selectedArtistStore || $category}
     <button
       type="button"
@@ -176,19 +241,21 @@
         No tracks available. Wait a second, we are scanning your music library.
       </p>
     </div>
-  {:else if visibleTrackCount === 0}
-    <div class="flex h-32 w-full flex-col items-center justify-center">
-      <p class="text-muted-foreground mb-2 text-center">
-        No songs found for this filter.
-      </p>
-    </div>
   {:else}
-    {#each trackIndexes as index ($tracksStore[index].id)}
+    {#if visibleTrackCount === 0}
+      <div class="flex h-32 w-full flex-col items-center justify-center">
+        <p role="status" class="text-muted-foreground mb-2 text-center">
+          {query ? "No matching songs." : "No songs found for this filter."}
+        </p>
+      </div>
+    {/if}
+    {#each libraryIndexes as index ($tracksStore[index].id)}
       {@const track = $tracksStore[index]}
       {@const selection = rowSelection(track.id)}
       <TrackItem
         {track}
         {index}
+        hidden={matches !== null && !matches.has(index)}
         isSelected={selection.current}
         {audioService}
         {currentTime}

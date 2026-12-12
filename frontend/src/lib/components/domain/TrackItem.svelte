@@ -16,6 +16,7 @@
 
   let {
     track,
+    hidden = false,
     isSelected = false,
     index,
     audioService,
@@ -26,6 +27,7 @@
     onEdit,
   }: {
     track: Track;
+    hidden?: boolean;
     isSelected?: boolean;
     index: number;
     audioService?: AudioService;
@@ -100,6 +102,7 @@
 </script>
 
 <div
+  {hidden}
   class="hover:bg-muted/30 flex cursor-pointer items-center gap-4 rounded-md p-2 transition-colors {isSelected
     ? 'bg-secondary/60'
     : ''}"
