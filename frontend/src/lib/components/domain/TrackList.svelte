@@ -11,6 +11,7 @@
     trackStore,
   } from "$lib/stores/trackStore";
   import { selectedTrackIndexes } from "$lib/stores/filteredTrackNavigation";
+  import { permissionsStore } from "$lib/stores/permissionsStore";
   import { browser } from "$app/env";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import { clearArtistFilter } from "$lib/utils/artistFilterNavigation";
@@ -32,6 +33,23 @@
     }),
   );
   const visibleTrackCount = $derived(trackIndexes.length);
+
+  const titleWidths = [7, 5, 9, 6, 8, 4, 10, 7.5];
+  let placeholderCount = $state(1);
+
+  function fitPlaceholders(list: HTMLElement) {
+    const row = list.firstElementChild;
+    if (!row) return;
+
+    const observer = new ResizeObserver(() => {
+      const height = row.getBoundingClientRect().height;
+      if (height)
+        placeholderCount = Math.max(1, Math.ceil(list.clientHeight / height));
+    });
+    observer.observe(list);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }
 
   function rowSelection(id: string) {
     return fromStore(derived(currentTrackId, (selected) => selected === id));
@@ -119,22 +137,37 @@
   {/if}
 
   {#if $loading}
-    <div role="status" aria-label="Loading tracks">
-      <span class="sr-only">Loading tracks...</span>
-      <div class="motion-safe:animate-pulse" aria-hidden="true">
-        {#each [60, 45, 70, 50, 65, 40, 55, 68] as width (width)}
-          <div class="flex items-center gap-4 p-2">
-            <div class="bg-muted/30 h-14 w-14 shrink-0 rounded-md"></div>
-            <div class="flex min-w-0 flex-1 flex-col gap-2">
-              <div
-                class="bg-muted/30 h-4 max-w-72 rounded"
-                style="width: {width}%"
-              ></div>
-              <div class="bg-muted/20 h-3 w-28 max-w-full rounded"></div>
+    <div class="@container">
+      <div
+        class="fixed h-dvh w-[100cqw]"
+        role="status"
+        aria-label="Loading tracks"
+      >
+        <span class="sr-only">Loading tracks...</span>
+        <div
+          {@attach fitPlaceholders}
+          class="h-full motion-safe:animate-pulse"
+          aria-hidden="true"
+        >
+          {#each Array(placeholderCount).keys() as i (i)}
+            <div class="flex items-center gap-4 p-2">
+              <div class="bg-muted/30 h-14 w-14 shrink-0 rounded-md"></div>
+              <div class="flex min-w-0 flex-1 flex-col gap-2">
+                <div
+                  class="bg-muted/30 h-4 max-w-full rounded"
+                  style:width="{titleWidths[i % titleWidths.length]}rem"
+                ></div>
+                <div class="bg-muted/20 h-3 w-16 max-w-full rounded"></div>
+              </div>
+              <div class="bg-muted/20 h-3 w-8 shrink-0 rounded"></div>
+              {#if $permissionsStore.can_write_music_files}
+                <div class="hidden p-1 md:block">
+                  <div class="bg-muted/20 size-5 rounded"></div>
+                </div>
+              {/if}
             </div>
-            <div class="bg-muted/20 h-3 w-8 rounded"></div>
-          </div>
-        {/each}
+          {/each}
+        </div>
       </div>
     </div>
   {:else if $tracksStore.length === 0}
