@@ -5,6 +5,8 @@
   import { permissionsStore } from "$lib/stores/permissionsStore";
   import { Slider } from "$lib/components/ui/slider";
   import Pencil from "@lucide/svelte/icons/pencil";
+  import ListStart from "@lucide/svelte/icons/list-start";
+  import ListPlus from "@lucide/svelte/icons/list-plus";
   import { formatDuration } from "$lib/utils/formatters";
   import {
     categoryLabels,
@@ -43,75 +45,25 @@
   const trackCategories = $derived(trackCategoryNames(track));
 
   function playTrack() {
-    if (!audioService) {
+    if (!isSelected || !audioService) {
       trackStore.playTrack(index);
-      return;
-    }
-
-    if (isSelected) {
-      if (isPlaying) {
-        audioService.pause();
-      } else {
-        audioService.play();
-      }
+    } else if (isPlaying) {
+      audioService.pause();
     } else {
-      trackStore.playTrack(index);
+      audioService.play();
     }
-  }
-
-  function handleKeyDown(event: KeyboardEvent) {
-    if (event.target !== event.currentTarget) return;
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      playTrack();
-    }
-  }
-
-  let progressValue = $derived(
-    isSelected && currentTime !== undefined ? currentTime : 0,
-  );
-
-  let mouseDownTarget: EventTarget | null = null;
-  function handleMouseDown(event: MouseEvent): void {
-    if (event.button !== 0) return;
-    mouseDownTarget = event.target;
-  }
-
-  function handleMouseUp(event: MouseEvent): void {
-    if (event.button !== 0) return;
-
-    const isValidClick = mouseDownTarget === event.target;
-
-    mouseDownTarget = null;
-
-    if (isValidClick) {
-      playTrack();
-    }
-  }
-
-  function handleProgressCommit(): void {
-    if (audioService) {
-      audioService.endSeeking(progressValue);
-    }
-  }
-
-  function selectCategory(event: MouseEvent, category: string) {
-    event.stopPropagation();
-    trackStore.setCategoryFilter(category);
   }
 </script>
 
 <div
   {hidden}
-  class="hover:bg-muted/30 flex cursor-pointer items-center gap-4 rounded-md p-2 transition-colors {isSelected
+  class="hover:bg-muted/30 sm700:scroll-mb-(--footer-height-desktop) relative flex scroll-mt-2 scroll-mb-(--footer-height-mobile) items-center gap-2 rounded-md p-2 transition-colors [contain-intrinsic-block-size:auto_3.5rem] [content-visibility:auto] sm:gap-4 {isSelected
     ? 'bg-secondary/60'
     : ''}"
-  onmousedown={handleMouseDown}
-  onmouseup={handleMouseUp}
-  onkeydown={handleKeyDown}
-  role="button"
-  tabindex="0"
+  role="group"
+  aria-label={trackTitle}
   data-testid="track-item"
+  data-track-row
   id="track-item-{track.id}"
 >
   {#key coverUrl}
@@ -123,15 +75,25 @@
   {/key}
 
   <div class="flex min-w-0 flex-1 flex-col">
-    <div class="flex min-w-0 items-center gap-2">
-      <span class="truncate font-medium">{trackTitle}</span>
+    <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <button
+        type="button"
+        data-track-play
+        aria-label="{isSelected && isPlaying ? 'Pause' : 'Play'} {trackTitle}"
+        title={trackTitle}
+        class="focus-visible:after:ring-ring max-w-full cursor-pointer truncate text-left font-medium after:absolute after:inset-0 after:rounded-md focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset"
+        onclick={playTrack}
+        onkeydown={(event) => {
+          if (event.repeat && event.key === "Enter") event.preventDefault();
+        }}
+      >
+        {trackTitle}
+      </button>
       {#each trackCategories as category (category)}
         <button
           type="button"
-          class="border-border/70 text-muted-foreground hover:bg-muted/40 hover:text-foreground shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none transition-colors"
-          onmousedown={(event) => event.stopPropagation()}
-          onmouseup={(event) => event.stopPropagation()}
-          onclick={(event) => selectCategory(event, category)}
+          class="border-border/70 text-muted-foreground hover:bg-muted/40 hover:text-foreground relative cursor-pointer rounded-full border px-1.5 py-0.5 text-[10px] leading-none transition-colors"
+          onclick={() => trackStore.setCategoryFilter(category)}
           aria-label="Show {categoryLabels[category]} songs"
         >
           {categoryLabels[category]}
@@ -143,26 +105,21 @@
     </span>
 
     {#if isSelected}
-      <div
-        role="presentation"
-        onmousedown={(event) => event.stopPropagation()}
-        onmouseup={(event) => event.stopPropagation()}
-        onclick={(event) => event.stopPropagation()}
-        onkeydown={(event) => event.stopPropagation()}
-      >
-        <Slider
-          bind:value={progressValue}
-          onValueCommit={handleProgressCommit}
-          onpointerdown={() => audioService?.startSeeking()}
-          onValueChange={(v: number[]) => audioService?.seek(v[0])}
-          max={duration || 100}
-          step={1}
-          thumbPositioning="exact"
-          class="relative z-10 mt-1 w-full cursor-pointer"
-          data-testid="track-progress-slider"
-          bufferedRanges={bufferedRanges || []}
-        />
-      </div>
+      <Slider
+        value={currentTime ?? 0}
+        label="Seek in {trackTitle}"
+        onValueCommit={(value) => audioService?.endSeeking(value)}
+        onpointerdown={(event) => {
+          if (event.button === 0) audioService?.startSeeking();
+        }}
+        onValueChange={(value) => audioService?.seek(value)}
+        max={duration || 100}
+        step={1}
+        thumbPositioning="exact"
+        class="relative mt-1 w-full cursor-pointer"
+        data-testid="track-progress-slider"
+        {bufferedRanges}
+      />
     {/if}
   </div>
 
@@ -170,16 +127,32 @@
     {formatDuration(track.duration)}
   </span>
 
+  <div class="text-muted-foreground relative flex shrink-0">
+    <button
+      type="button"
+      class="hover:bg-muted hover:text-foreground grid size-10 cursor-pointer place-items-center rounded-md sm:size-9"
+      aria-label="Play next"
+      title="Play next"
+      onclick={() => trackStore.enqueue(track.id, "next")}
+    >
+      <ListStart class="size-5" />
+    </button>
+    <button
+      type="button"
+      class="hover:bg-muted hover:text-foreground grid size-10 cursor-pointer place-items-center rounded-md sm:size-9"
+      aria-label="Add to queue"
+      title="Add to queue"
+      onclick={() => trackStore.enqueue(track.id, "last")}
+    >
+      <ListPlus class="size-5" />
+    </button>
+  </div>
+
   {#if $permissionsStore.can_write_music_files}
     <button
-      class="text-muted-foreground icon-glow-effect hidden cursor-pointer rounded-md p-1 transition-colors md:block"
-      onclick={(event) => {
-        event.stopPropagation();
-        onEdit?.(track);
-      }}
-      onkeydown={(event) => event.stopPropagation()}
-      onmousedown={(event) => event.stopPropagation()}
-      onmouseup={(event) => event.stopPropagation()}
+      type="button"
+      class="text-muted-foreground icon-glow-effect relative hidden rounded-md p-1 transition-colors md:block"
+      onclick={() => onEdit?.(track)}
       aria-label="Edit track"
       title="Edit"
     >

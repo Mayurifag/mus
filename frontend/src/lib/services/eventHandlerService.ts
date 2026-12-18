@@ -1,10 +1,15 @@
 import { toast } from "svelte-sonner";
 import { createTrackWithUrls, fetchTracks } from "./trackClient";
-import { connectTrackUpdateEvents } from "./trackEventsClient";
+import {
+  closeTrackUpdateEvents,
+  connectTrackUpdateEvents,
+} from "./trackEventsClient";
 import { trackStore } from "$lib/stores/trackStore";
 import { downloadStore } from "$lib/stores/downloadStore";
 import { ytDlpVersionStore } from "$lib/stores/systemStore";
-import type { MusEvent, DownloadFailedPayload } from "$lib/types";
+import type { MusEvent } from "$lib/types";
+
+let refresh: { stale: boolean } | null = null;
 
 export function handleMusEvent(payload: MusEvent): void {
   if (payload.message_to_show) {
@@ -15,12 +20,14 @@ export function handleMusEvent(payload: MusEvent): void {
   switch (payload.action_key) {
     case "track_added":
       if (payload.action_payload) {
+        if (refresh) refresh.stale = true;
         const track = createTrackWithUrls(payload.action_payload);
         trackStore.addTrack(track);
       }
       break;
     case "track_updated":
       if (payload.action_payload) {
+        if (refresh) refresh.stale = true;
         const track = createTrackWithUrls(payload.action_payload);
         const previousId = payload.action_payload.previous_id;
         if (typeof previousId === "string") {
@@ -35,6 +42,7 @@ export function handleMusEvent(payload: MusEvent): void {
         payload.action_payload &&
         typeof payload.action_payload.id === "string"
       ) {
+        if (refresh) refresh.stale = true;
         trackStore.deleteTrack(payload.action_payload.id);
       }
       break;
@@ -46,10 +54,8 @@ export function handleMusEvent(payload: MusEvent): void {
       void syncTracks();
       break;
     case "download_failed":
-      if (payload.action_payload) {
-        const failedPayload =
-          payload.action_payload as unknown as DownloadFailedPayload;
-        downloadStore.setFailed(failedPayload.error);
+      if (typeof payload.action_payload?.error === "string") {
+        downloadStore.downloadFailed(payload.action_payload.error);
       }
       break;
     case "yt_dlp_updated":
@@ -65,16 +71,31 @@ export function handleMusEvent(payload: MusEvent): void {
 }
 
 async function syncTracks(): Promise<void> {
-  try {
-    const tracks = await fetchTracks();
-    trackStore.setTracks(tracks);
-  } catch (error) {
-    console.error("Failed to sync tracks", error);
+  if (refresh) {
+    refresh.stale = true;
+    return;
   }
+  const request = { stale: false };
+  refresh = request;
+  do {
+    request.stale = false;
+    try {
+      const tracks = await fetchTracks();
+      if (refresh === request && !request.stale) trackStore.setTracks(tracks);
+    } catch (error) {
+      console.error("Failed to sync tracks", error);
+    }
+  } while (refresh === request && request.stale);
+  if (refresh === request) refresh = null;
 }
 
-export function initEventHandlerService(): void {
+export function initEventHandlerService() {
   connectTrackUpdateEvents(handleMusEvent, () => {
+    downloadStore.onConnect();
     void syncTracks();
   });
+  return () => {
+    refresh = null;
+    closeTrackUpdateEvents();
+  };
 }

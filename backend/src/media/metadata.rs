@@ -27,7 +27,7 @@ pub struct MediaMetadata {
     pub has_video: bool,
 }
 
-/// ffprobe's ordinary failure exit, distinct from invocation/output failures.
+/// Media rejected by ffprobe or confirmed to have no audio stream.
 #[derive(Debug)]
 pub(crate) struct RejectedMedia(String);
 
@@ -42,8 +42,8 @@ impl std::error::Error for RejectedMedia {}
 /// Reads format metadata with a 30-second ffprobe deadline.
 ///
 /// # Errors
-/// Returns subprocess, timeout, or JSON parsing errors. Invalid duration values
-/// use zero instead of failing the entire metadata read.
+/// Returns errors for subprocess failures, timeouts, invalid JSON, or a stream
+/// list without audio. Invalid duration values use zero.
 ///
 /// # Panics
 /// Panics if polled without a Tokio runtime with I/O and time enabled.
@@ -82,6 +82,9 @@ pub async fn read_metadata(path: &Path) -> Result<MediaMetadata> {
     let audio = streams
         .iter()
         .find(|stream| stream["codec_type"] == "audio");
+    if audio.is_none() && data["streams"].is_array() {
+        return Err(RejectedMedia("No audio stream found".into()).into());
+    }
     let tag = |name: &str| {
         [Some(&format["tags"]), audio.map(|stream| &stream["tags"])]
             .into_iter()
@@ -111,7 +114,10 @@ pub async fn read_metadata(path: &Path) -> Result<MediaMetadata> {
 }
 
 fn parse_duration_seconds(value: &str) -> Option<i64> {
-    let seconds = value.parse::<f64>().ok()?;
+    whole_seconds(value.parse().ok()?)
+}
+
+pub(super) fn whole_seconds(seconds: f64) -> Option<i64> {
     if seconds < 0.0 {
         return None;
     }
@@ -172,6 +178,27 @@ pub(crate) mod tests {
                     .unwrap_or_else(|| Path::new("ffprobe")),
             )
         })
+    }
+
+    #[tokio::test]
+    async fn video_only_media_is_a_scanner_rejection() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("video.m4a");
+        let output = Command::new("ffmpeg")
+            .args(["-f", "lavfi", "-i", "color=s=16x16:d=0.1"])
+            .args(["-c:v", "mpeg4", "-f", "mp4"])
+            .arg(&path)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let error = super::read_metadata(&path).await.unwrap_err();
+        assert!(error.is::<super::RejectedMedia>(), "{error:#}");
+        assert_eq!(error.to_string(), "No audio stream found");
     }
 
     #[test]

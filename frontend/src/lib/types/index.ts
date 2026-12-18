@@ -55,7 +55,3 @@ export interface MusEvent {
   action_key: string | null;
   action_payload: Record<string, unknown> | null;
 }
-
-export interface DownloadFailedPayload {
-  error: string;
-}

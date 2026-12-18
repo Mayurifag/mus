@@ -2,59 +2,28 @@
  * @vitest-environment jsdom
  * @vitest-environment-options { "url": "http://localhost:5173" }
  */
-import { vi } from "vitest";
-
-// Mock trackStore
-vi.mock("$lib/stores/trackStore", () => {
-  const mockStore = {
-    subscribe: vi.fn((callback) => {
-      callback({
-        tracks: [],
-        currentTrackIndex: 0,
-        playHistory: [],
-        currentTrack: {
-          id: "1",
-          title: "Test Track",
-          artist: "Test Artist",
-          duration: 180,
-          has_cover: true,
-          cover_small_url: "/api/v1/tracks/1/covers/small.webp",
-          cover_original_url: "/api/v1/tracks/1/covers/original.webp",
-          opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
-          tags: [],
-        },
-        is_shuffle: false,
-      });
-      return () => {};
-    }),
-    nextTrack: vi.fn(),
-    previousTrack: vi.fn(),
-    toggleShuffle: vi.fn(),
-  };
-
-  return {
-    artistCountsStore: {
-      subscribe: vi.fn((callback) => {
-        callback({ "Test Artist": 1 });
-        return () => {};
-      }),
-    },
-    selectedArtistStore: {
-      subscribe: (run: (value: null) => void) => {
-        run(null);
-        return () => {};
-      },
-    },
-    trackStore: mockStore,
-  };
-});
-
-import { describe, it, expect, beforeEach } from "vitest";
-import { render, fireEvent } from "@testing-library/svelte";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { render, fireEvent, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
 import type { AudioService } from "$lib/services/AudioService";
-import type { TimeRange } from "$lib/types";
+import { trackStore } from "$lib/stores/trackStore";
+import type { TimeRange, Track } from "$lib/types";
 import { writable } from "svelte/store";
 import PlayerFooter from "./PlayerFooter.svelte";
+
+const track: Track = {
+  id: "1",
+  title: "Test Track",
+  artist: "Test Artist",
+  filename: "test.mp3",
+  updated_at: 1,
+  duration: 180,
+  has_cover: true,
+  cover_small_url: "/api/v1/tracks/1/covers/small.webp",
+  cover_original_url: "/api/v1/tracks/1/covers/original.webp",
+  opus_url: "/api/v1/tracks/1/opus-96k-v1.opus",
+  tags: [],
+};
 
 function mockAudioService(overrides: Partial<AudioService> = {}): AudioService {
   return {
@@ -71,8 +40,10 @@ function mockAudioService(overrides: Partial<AudioService> = {}): AudioService {
 }
 
 describe("PlayerFooter component", () => {
+  afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
-    vi.clearAllMocks();
+    trackStore.reset();
+    trackStore.setTracks([track]);
   });
 
   it("should show the original cover in the desktop footer", () => {
@@ -106,6 +77,37 @@ describe("PlayerFooter component", () => {
     await fireEvent.click(repeatButton as Element);
     expect(toggleRepeat).toHaveBeenCalledOnce();
   });
+
+  it.each([0, 1])(
+    "discards a drag across tracks on footer slider %i",
+    async (index) => {
+      trackStore.addTrack({ ...track, id: "2", title: "Next track" });
+      const seek = vi.fn();
+      const endSeeking = vi.fn();
+      const audioService = mockAudioService({
+        durationStore: writable(180),
+        startSeeking: vi.fn(),
+        seek,
+        endSeeking,
+      });
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 180, 8),
+      );
+      render(PlayerFooter, { audioService });
+      const slider = () =>
+        screen.getAllByRole("slider", { name: "Playback position" })[index];
+      await fireEvent.pointerDown(slider(), { button: 0, clientX: 60 });
+      expect(seek).toHaveBeenCalledWith(60);
+      trackStore.nextTrack();
+      await tick();
+      await fireEvent.pointerMove(document, { clientX: 90 });
+      await fireEvent.pointerUp(document);
+      expect(endSeeking).not.toHaveBeenCalled();
+      await fireEvent.pointerDown(slider(), { button: 0, clientX: 30 });
+      await fireEvent.pointerUp(document);
+      expect(endSeeking).toHaveBeenCalledWith(30);
+    },
+  );
 
   describe("buffered ranges integration", () => {
     it("should pass buffered ranges to progress slider", () => {

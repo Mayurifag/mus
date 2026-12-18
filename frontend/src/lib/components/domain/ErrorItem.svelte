@@ -3,6 +3,7 @@
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import type { Track } from "$lib/types";
   import { requeueTrack, deleteTrack } from "$lib/services/trackClient";
+  import { permissionsStore } from "$lib/stores/permissionsStore";
   import { toast } from "svelte-sonner";
   import ArtistLinks from "$lib/components/domain/ArtistLinks.svelte";
 
@@ -66,6 +67,7 @@
 
     <button
       onclick={handleDelete}
+      disabled={!$permissionsStore.can_write_music_files}
       class="text-destructive hover:bg-destructive/10 rounded p-1.5 transition-colors"
       title="Delete track"
     >

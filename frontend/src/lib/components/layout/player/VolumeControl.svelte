@@ -8,7 +8,7 @@
   let {
     audioService,
     isMuted,
-    volumeValue = $bindable(1),
+    volumeValue,
     wrapperClass,
     buttonClass,
     iconClass,
@@ -20,15 +20,6 @@
     buttonClass: string;
     iconClass: string;
   } = $props();
-
-  let isVolumeHovered = $state(false);
-  let volumeFeedbackValue = $derived(
-    isMuted ? 0 : Math.round(volumeValue * 100),
-  );
-
-  function handleVolumeChange(value: number): void {
-    audioService?.setVolume(value);
-  }
 </script>
 
 <Button
@@ -37,6 +28,8 @@
   class="icon-glow-effect {buttonClass}"
   onclick={() => audioService?.toggleMute()}
   aria-label={isMuted ? "Unmute" : "Mute"}
+  aria-keyshortcuts="M"
+  title="Mute or unmute (M)"
 >
   {#if isMuted}
     <VolumeX class={iconClass} />
@@ -45,29 +38,18 @@
   {/if}
 </Button>
 
-<div
-  class="relative cursor-pointer {wrapperClass}"
-  role="slider"
-  aria-label="Volume control"
-  aria-valuenow={volumeFeedbackValue}
-  aria-valuemin="0"
-  aria-valuemax="100"
-  tabindex="0"
-  onmouseenter={() => (isVolumeHovered = true)}
-  onmouseleave={() => (isVolumeHovered = false)}
->
+<div class="group/volume relative cursor-pointer {wrapperClass}">
   <Slider
-    bind:value={volumeValue}
-    onValueChange={(v: number[]) => handleVolumeChange(v[0])}
+    label="Volume control"
+    value={volumeValue}
+    onValueChange={(value) => audioService?.setVolume(value)}
     max={1}
     step={0.01}
     class="w-full"
   />
-  {#if isVolumeHovered}
-    <div
-      class="bg-popover text-popover-foreground absolute -top-7 left-1/2 -translate-x-1/2 rounded px-2 py-1 text-xs font-medium transition-opacity"
-    >
-      {volumeFeedbackValue}%
-    </div>
-  {/if}
+  <div
+    class="bg-popover text-popover-foreground pointer-events-none absolute -top-7 left-1/2 hidden -translate-x-1/2 rounded px-2 py-1 text-xs font-medium group-focus-within/volume:block group-hover/volume:block"
+  >
+    {isMuted ? 0 : Math.round(volumeValue * 100)}%
+  </div>
 </div>

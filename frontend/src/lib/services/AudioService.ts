@@ -50,7 +50,12 @@ export class AudioService {
   }
 
   private handlePlay = (): void => {
-    if (this.currentTrackId === null || this.audio.paused) return;
+    if (
+      this.currentTrackId === null ||
+      this.audio.paused ||
+      get(this.isPlayingStore)
+    )
+      return;
     this.isPlayingStore.set(true);
     updateMediaSessionPlaybackState(true);
   };
@@ -68,7 +73,7 @@ export class AudioService {
       this.pendingInitialTime = null;
       this.setTime(time);
     }
-    if (!Number.isNaN(this.audio.duration)) {
+    if (Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
       this.durationStore.set(this.audio.duration);
     }
   };
@@ -166,11 +171,12 @@ export class AudioService {
     this.currentTrackId = track.id;
     if (shouldUpdateSource) {
       if (this.hasRequestedLoad) this.resetMedia();
+      this.isSeeking = false;
       this.hasRequestedLoad = false;
       this.pendingSourceUrl = track.opus_url;
       this.pendingInitialTime = initialTime;
       this.currentTimeStore.set(initialTime);
-      this.durationStore.set(0);
+      this.durationStore.set(track.duration);
       this.currentBufferedRangesStore.set([]);
 
       if (isPlaying) this.play();
@@ -183,6 +189,7 @@ export class AudioService {
     if (this.currentTrackId !== null && this.loadSource()) {
       const attempt = this.audio.play();
       this.playAttempt = attempt;
+      this.handlePlay();
       void attempt.then(
         () => {
           if (this.playAttempt === attempt) this.playAttempt = null;
@@ -228,12 +235,12 @@ export class AudioService {
   }
 
   seek(time: number): void {
-    this.currentTimeStore.set(time);
+    if (this.isSeeking) this.currentTimeStore.set(time);
   }
 
   endSeeking(time: number): void {
-    this.setTime(time);
     this.isSeeking = false;
+    this.setTime(time);
   }
 
   toggleRepeat(): void {
@@ -252,8 +259,8 @@ export class AudioService {
     setupMediaSessionHandlers({
       play: () => this.play(),
       pause: () => this.pause(),
-      nextTrack: () => trackStore.nextTrack(),
-      previousTrack: () => trackStore.previousTrack(),
+      nextTrack: () => trackStore.nextTrack(get(this.isPlayingStore)),
+      previousTrack: () => trackStore.previousTrack(get(this.isPlayingStore)),
       seekTo: (time) => this.setTime(time),
     });
   };

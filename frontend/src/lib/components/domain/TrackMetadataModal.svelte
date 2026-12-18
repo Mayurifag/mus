@@ -7,7 +7,7 @@
   import { trackUpdatesConnectionStatus } from "$lib/services/trackEventsClient";
   import { toast } from "svelte-sonner";
   import { permissionsStore } from "$lib/stores/permissionsStore";
-  import { artistCountsStore, trackStore } from "$lib/stores/trackStore";
+  import { tracksStore } from "$lib/stores/trackStore";
   import { parseArtists } from "$lib/utils/formatters";
   import { categoryLabels, categoryNames } from "$lib/utils/categoryMarkers";
   import { Checkbox } from "$lib/components/ui/checkbox";
@@ -19,6 +19,7 @@
   import TrackMetadataForm from "./TrackMetadataForm.svelte";
   import TrackCutEditor from "./TrackCutEditor.svelte";
   import {
+    artistCreditCounts,
     buildTrackUpdatePayload,
     existingTitleSuggestions,
     formatArtistString,
@@ -79,6 +80,7 @@
       sourceDuration > 0,
   );
   const currentArtistString = $derived(formatArtistString(artists));
+  const artistCounts = $derived(track ? {} : artistCreditCounts($tracksStore));
   const originalTags = $derived(
     (track?.tags ?? [])
       .map((tag) => tag.name)
@@ -183,6 +185,7 @@
   }
 
   function closeModal() {
+    if (!open) return;
     cancelArtworkPreload?.();
     hideModal();
     onClose?.();
@@ -246,8 +249,9 @@
   }
 
   async function handleDelete() {
-    if (!track) return;
+    if (!track || isSaving) return;
 
+    isSaving = true;
     try {
       await deleteTrack(track.id);
       confirmDeleteOpen = false;
@@ -257,6 +261,8 @@
       toast.error(
         error instanceof Error ? error.message : "Failed to delete track",
       );
+    } finally {
+      isSaving = false;
     }
   }
 </script>
@@ -268,32 +274,34 @@
     <Dialog.Title class="sr-only">
       {track ? "Edit track" : "Add track"}
     </Dialog.Title>
-    <TrackMetadataForm
-      {track}
-      {sourceDuration}
-      artistCounts={track ? {} : $artistCountsStore}
-      titleSuggestions={track
-        ? []
-        : existingTitleSuggestions(
-            title,
-            artists,
-            sourceDuration,
-            $trackStore.tracks,
-          )}
-      bind:title
-      bind:renameFile
-      bind:artists
-      {generatedFilename}
-      {filenameBytes}
-      {isFilenameTooLong}
-      {isFormValid}
-      {selectedArtwork}
-      {fallbackArtworkUrl}
-      {fallbackArtworkAlt}
-      onOpenArtwork={() => (artworkSearchOpen = true)}
-      onAddArtist={addArtist}
-      onRemoveArtist={removeArtist}
-    />
+    <fieldset disabled={isSaving} class="min-w-0" aria-label="Track details">
+      <TrackMetadataForm
+        {track}
+        {sourceDuration}
+        {artistCounts}
+        titleSuggestions={track
+          ? []
+          : existingTitleSuggestions(
+              title,
+              artists,
+              sourceDuration,
+              $tracksStore,
+            )}
+        bind:title
+        bind:renameFile
+        bind:artists
+        {generatedFilename}
+        {filenameBytes}
+        {isFilenameTooLong}
+        {isFormValid}
+        {selectedArtwork}
+        {fallbackArtworkUrl}
+        {fallbackArtworkAlt}
+        onOpenArtwork={() => (artworkSearchOpen = true)}
+        onAddArtist={addArtist}
+        onRemoveArtist={removeArtist}
+      />
+    </fieldset>
 
     {#if !track}
       <div class="text-muted-foreground space-y-1 text-sm" role="note">
@@ -321,7 +329,7 @@
       {/if}
     {/if}
 
-    <fieldset class="space-y-2">
+    <fieldset disabled={isSaving} class="space-y-2">
       <legend class="text-sm font-medium">Categories</legend>
       <div class="flex flex-wrap gap-4">
         {#each categoryNames as tag (tag)}
@@ -423,7 +431,9 @@
       <Button variant="outline" onclick={() => (confirmDeleteOpen = false)}>
         Cancel
       </Button>
-      <Button variant="destructive" onclick={handleDelete}>Delete</Button>
+      <Button variant="destructive" onclick={handleDelete} disabled={isSaving}>
+        Delete
+      </Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

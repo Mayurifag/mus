@@ -213,7 +213,32 @@ pub fn file_signature(meta: &fs::Metadata) -> String {
     format!("{}:{modified}:{}", meta.len(), metadata_changed_nanos(meta))
 }
 
-fn system_time_nanos(time: SystemTime) -> Option<u128> {
+#[derive(Debug)]
+pub(crate) struct AudioSourceChanged;
+
+impl std::fmt::Display for AudioSourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Audio file changed")
+    }
+}
+
+impl std::error::Error for AudioSourceChanged {}
+
+pub(crate) fn verify_audio_source(
+    metadata: &fs::Metadata,
+    expected_inode: Option<i64>,
+    expected_signature: Option<&str>,
+) -> Result<(), AudioSourceChanged> {
+    if !metadata.is_file()
+        || expected_inode.is_some_and(|expected| inode(metadata) != Some(expected))
+        || expected_signature.is_some_and(|expected| file_signature(metadata) != expected)
+    {
+        return Err(AudioSourceChanged);
+    }
+    Ok(())
+}
+
+pub(crate) fn system_time_nanos(time: SystemTime) -> Option<u128> {
     time.duration_since(UNIX_EPOCH)
         .ok()
         .map(|value| value.as_nanos())

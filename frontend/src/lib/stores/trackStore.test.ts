@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { get } from "svelte/store";
 import { artistCountsStore, trackStore } from "./trackStore";
+import { getNextTrackForPreload } from "$lib/services/streamPreloadService";
 import type { Track } from "$lib/types";
 
 describe("trackStore", () => {
@@ -83,6 +84,15 @@ describe("trackStore", () => {
     expect(get(trackStore).currentTrack).toEqual(mockTracks[1]);
   });
 
+  it("refreshes categories even when the audio ID and timestamp are unchanged", () => {
+    trackStore.setTracks(mockTracks);
+    trackStore.enqueue("2", "last");
+    const refreshed = structuredClone(mockTracks);
+    refreshed[1].tags = [{ name: "ost", display_name: "OST" }];
+    trackStore.setTracks(refreshed);
+    expect(get(trackStore).queue[0].tags).toEqual(refreshed[1].tags);
+  });
+
   it("should derive artist counts from tracks", () => {
     const tracks: Track[] = [
       { ...mockTracks[0], artist: "Artist A; Artist B; Artist A" },
@@ -128,9 +138,11 @@ describe("trackStore", () => {
     (position) => {
       trackStore.setTracks(mockTracks);
       trackStore.setCurrentTrackIndex(1);
-      trackStore.setCurrentTrackIndex(0);
-      trackStore.setCurrentTrackIndex(2);
       trackStore.setShuffle(true);
+      trackStore.enqueue("1", "last");
+      trackStore.enqueue("3", "last");
+      trackStore.nextTrack();
+      trackStore.nextTrack();
       for (let cursor = 2; cursor > position; cursor--)
         trackStore.previousTrack();
       expect(get(trackStore).currentTrack).toEqual(
@@ -349,6 +361,141 @@ describe("trackStore", () => {
     trackStore.clearArtistFilter();
     expect(get(trackStore).selectedArtist).toBeNull();
   });
+
+  it("counts alternate credits once and navigates them as one artist", () => {
+    trackStore.setTracks([
+      { ...mockTracks[0], artist: "Guest; Тату; Tatu" },
+      mockTracks[1],
+      { ...mockTracks[2], artist: "t.A.T.u." },
+    ]);
+    expect(get(artistCountsStore)).toEqual({
+      Guest: 1,
+      Тату: 2,
+      "Test Artist 2": 1,
+    });
+    trackStore.setArtistFilter("T.A.T.U");
+    trackStore.nextTrack();
+    expect(get(trackStore).currentTrack?.artist).toBe("t.A.T.u.");
+  });
+
+  it("plays the queue before the next filtered song and resumes from the original song", () => {
+    const tracks = mockTracks.map((track) => ({ ...track, artist: "A" }));
+    const extra = { ...tracks[0], id: "4", artist: "B" };
+    trackStore.setTracks([...tracks, extra]);
+    trackStore.setArtistFilter("A");
+    trackStore.enqueue("3", "last");
+    trackStore.enqueue("4", "next");
+    expect(get(trackStore).currentTrackId).toBe("1");
+    for (const id of ["4", "3", "2"]) {
+      expect(getNextTrackForPreload(get(trackStore))?.id).toBe(id);
+      trackStore.nextTrack(true);
+      expect(get(trackStore).currentTrackId).toBe(id);
+    }
+    expect(get(trackStore).queue).toEqual([]);
+    expect(get(trackStore).playRequestId).toBe(3);
+  });
+
+  it("can start the queue when the first songs arrive after an empty scan", () => {
+    trackStore.setTracks([]);
+    trackStore.addTrack(mockTracks[0]);
+    trackStore.addTrack(mockTracks[1]);
+    trackStore.enqueue("1", "last");
+    trackStore.nextTrack();
+    expect(get(trackStore).currentTrack).toBe(mockTracks[0]);
+    expect(get(trackStore).queue).toEqual([]);
+  });
+
+  it.each(["deletion", "refresh"])(
+    "honors the queue when a %s removes the current track",
+    (event) => {
+      trackStore.setTracks(mockTracks);
+      trackStore.enqueue("1", "last");
+      trackStore.enqueue("3", "next");
+      if (event === "deletion") trackStore.deleteTrack("1");
+      else trackStore.setTracks(mockTracks.slice(1));
+      expect(get(trackStore).currentTrackId).toBe("3");
+      expect(get(trackStore).queue).toEqual([]);
+      expect(getNextTrackForPreload(get(trackStore))).toBe(mockTracks[1]);
+    },
+  );
+
+  it.each(["deletion", "refresh"])(
+    "resumes the original order when a %s removes the playing queued song",
+    (event) => {
+      const extra = { ...mockTracks[0], id: "4" };
+      trackStore.setTracks([...mockTracks, extra]);
+      trackStore.enqueue("3", "next");
+      trackStore.nextTrack(true);
+      expect(get(trackStore).currentTrackId).toBe("3");
+
+      if (event === "deletion") trackStore.deleteTrack("3");
+      else trackStore.setTracks([mockTracks[0], mockTracks[1], extra]);
+      expect(get(trackStore).currentTrackId).toBe("2");
+      expect(getNextTrackForPreload(get(trackStore))).toBe(extra);
+      trackStore.previousTrack();
+      expect(get(trackStore).currentTrackId).toBe("1");
+      expect(get(trackStore).queue).toEqual([]);
+    },
+  );
+
+  it("finishes the queue before resuming the filtered order after deletion", () => {
+    const last = { ...mockTracks[0], id: "4" };
+    trackStore.setTracks([...mockTracks, last]);
+    trackStore.setArtistFilter(last.artist);
+    trackStore.enqueue("3", "next");
+    trackStore.enqueue("2", "last");
+    trackStore.nextTrack(true);
+    trackStore.deleteTrack("3");
+    expect(get(trackStore).currentTrackId).toBe("2");
+    expect(getNextTrackForPreload(get(trackStore))).toBe(last);
+    trackStore.nextTrack(true);
+    expect(get(trackStore).currentTrackId).toBe("4");
+  });
+
+  it("inserts queued songs before forward shuffle history", () => {
+    trackStore.setTracks(mockTracks);
+    trackStore.setShuffle(true);
+    trackStore.nextTrack();
+    const next = get(trackStore).currentTrackId;
+    trackStore.previousTrack();
+    const queued = next === "2" ? "3" : "2";
+    trackStore.enqueue(queued, "next");
+    trackStore.nextTrack();
+    expect(get(trackStore).currentTrackId).toBe(queued);
+    trackStore.previousTrack();
+    expect(get(trackStore).currentTrackId).toBe("1");
+    trackStore.nextTrack();
+    trackStore.nextTrack();
+    expect(get(trackStore).currentTrackId).toBe(next);
+  });
+
+  it.each([false, true])(
+    "keeps a shuffled result set independent of library shuffle (%s) and live edits",
+    (shuffle) => {
+      trackStore.setTracks(mockTracks);
+      trackStore.setShuffle(shuffle);
+      trackStore.shuffleResults("Song", [1, 2]);
+      const first = get(trackStore).currentTrackId;
+      const other = first === "2" ? "3" : "2";
+      expect(["2", "3"]).toContain(first);
+      trackStore.enqueue("1", "last");
+      trackStore.nextTrack();
+      expect(get(trackStore).currentTrackId).toBe("1");
+      trackStore.updateTrack({ ...mockTracks[1], id: "edited" }, other);
+      expect(getNextTrackForPreload(get(trackStore))?.id).toBe("edited");
+      trackStore.nextTrack();
+      expect(get(trackStore).currentTrackId).toBe("edited");
+      trackStore.previousTrack();
+      expect(get(trackStore).currentTrackId).toBe(first);
+      trackStore.deleteTrack("edited");
+      trackStore.nextTrack();
+      expect(get(trackStore).currentTrackId).toBe(first);
+      trackStore.stopSearchShuffle();
+      expect(get(trackStore).is_shuffle).toBe(shuffle);
+      trackStore.nextTrack();
+      expect(get(trackStore).currentTrackId).toBe("1");
+    },
+  );
 
   it("should keep next and previous navigation inside selected artist", () => {
     const artistTracks: Track[] = [

@@ -181,6 +181,11 @@ describe("TrackCutEditor", () => {
       screen.getByRole("button", { name: "Cut start plus 1 second" }),
     );
     expect(start).toHaveValue("1:01.123");
+    const end = screen.getByRole("slider", { name: "Cut end" });
+    const before = end.getAttribute("aria-valuenow");
+    await fireEvent.keyDown(end, { key: "ArrowRight" });
+    expect(end.getAttribute("aria-valuenow")).not.toBe(before);
+    expect(start).toHaveValue("1:01.123");
   });
 
   it("does not autoplay a stale preview after the other preview was requested", async () => {

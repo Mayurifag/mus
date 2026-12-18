@@ -3,6 +3,7 @@
 .vscode
 .idea
 .ci-cache
+docker/cookies.txt
 .DS_Store
 *.log
 app_data/

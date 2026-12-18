@@ -45,6 +45,14 @@ impl TestApp {
         }
     }
 
+    async fn with_scanned_root() -> Self {
+        let app = Self::new();
+        mus_backend::scanner::scan_music_dir(app.state.clone())
+            .await
+            .unwrap();
+        app
+    }
+
     async fn request(&self, method: Method, uri: &str, body: Body) -> axum::response::Response {
         self.router
             .clone()
@@ -342,7 +350,7 @@ async fn lagged_event_streams_close_so_reconnection_can_refresh_the_library() {
 async fn shutdown_closes_event_streams_and_drains_queued_edits() {
     use std::time::Duration;
 
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let original = app.state.music_dir.join("original.mp3");
     let destination = app.state.music_dir.join("Artist - Song.mp3");
     fs::write(&original, b"original audio").unwrap();
@@ -691,7 +699,7 @@ async fn category_contract() {
 
 #[tokio::test]
 async fn patch_can_update_only_tags() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let file_path = app.state.music_dir.join("song.mp3");
     fs::write(&file_path, b"audio").unwrap();
     app.insert_track(
@@ -752,7 +760,7 @@ async fn patch_can_update_only_tags() {
 
 #[tokio::test]
 async fn patch_finalizes_an_explicit_empty_category_selection() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let file_path = app.state.music_dir.join("song.mp3");
     fs::write(&file_path, b"audio").unwrap();
     app.insert_track(
@@ -799,7 +807,7 @@ async fn patch_finalizes_an_explicit_empty_category_selection() {
 
 #[tokio::test]
 async fn patch_reinfers_tags_when_renaming_track() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let file_path = app.state.music_dir.join("song.wav");
     write_silent_wav(&file_path);
     app.insert_track(
@@ -845,7 +853,7 @@ async fn patch_reinfers_tags_when_renaming_track() {
 
 #[tokio::test]
 async fn editing_a_download_keeps_its_selected_categories() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let file_path = app.state.music_dir.join("song.wav");
     write_silent_wav(&file_path);
     app.insert_track(
@@ -894,7 +902,7 @@ async fn editing_a_download_keeps_its_selected_categories() {
 #[tokio::test]
 async fn metadata_edits_publish_the_final_content_hash_and_preserve_references() {
     for rename_file in [false, true] {
-        let app = TestApp::new();
+        let app = TestApp::with_scanned_root().await;
         let path = app.state.music_dir.join("song.wav");
         write_silent_wav(&path);
         app.insert_track(
@@ -982,25 +990,30 @@ async fn metadata_edits_publish_the_final_content_hash_and_preserve_references()
     }
 }
 
-#[tokio::test]
-async fn duplicate_producing_metadata_edits_preserve_the_original_file_and_library() {
+async fn app_with_two_tagged_songs(songs: [(&str, &str); 2]) -> TestApp {
+    use id3::{Tag, TagLike, Version};
+
     let app = TestApp::new();
-    let first_path = app.state.music_dir.join("Artist - Song A.wav");
-    let second_path = app.state.music_dir.join("Artist - Song B.wav");
-    for (path, title) in [(&first_path, "Song A"), (&second_path, "Song B")] {
-        write_silent_wav(path);
-        mus_backend::media::write_audio_tags(
-            path,
-            &app.state.data_dir.join(".cache"),
-            title,
-            "Artist",
-        )
-        .await
-        .unwrap();
+    for (album, (title, artist)) in ["a", "b"].into_iter().zip(songs) {
+        let directory = app.state.music_dir.join(album);
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("song.wav");
+        write_silent_wav(&path);
+        let mut tag = Tag::new();
+        tag.set_title(title);
+        tag.set_artist(artist);
+        tag.write_to_path(&path, Version::Id3v23).unwrap();
     }
     mus_backend::scanner::scan_music_dir(app.state.clone())
         .await
         .unwrap();
+    app
+}
+
+#[tokio::test]
+async fn duplicate_producing_metadata_edits_preserve_the_original_file_and_library() {
+    let app = app_with_two_tagged_songs([("Song A", "Artist"), ("Song B", "Artist")]).await;
+    let first_path = app.state.music_dir.join("a/Artist - Song A.wav");
     let id = mus_backend::files::file_content_hash(&first_path).unwrap();
     let original_bytes = fs::read(&first_path).unwrap();
     let original_mtime = fs::metadata(&first_path).unwrap().modified().unwrap();
@@ -1041,6 +1054,192 @@ async fn duplicate_producing_metadata_edits_preserve_the_original_file_and_libra
 }
 
 #[tokio::test]
+async fn simultaneous_edits_with_identical_output_keep_both_tracks() {
+    let app = app_with_two_tagged_songs([("Song A", "Artist"), ("Song B", "Artist")]).await;
+    let mut events = app.state.events.subscribe();
+    let tracks = mus_backend::db::list_tracks(&app.state).await.unwrap();
+    assert_eq!(tracks.len(), 2);
+    for track in &tracks {
+        let response = app
+            .json(
+                Method::PATCH,
+                &format!("/api/v1/tracks/{}", track.id),
+                json!({"title": "Shared"}),
+            )
+            .await;
+        assert_eq!(body_json(response).await["status"], "queued");
+    }
+    app.state.jobs.close();
+    tokio::time::timeout(Duration::from_secs(10), app.state.jobs.wait())
+        .await
+        .unwrap();
+    let tracks = mus_backend::db::list_tracks(&app.state).await.unwrap();
+    assert_eq!(tracks.len(), 2);
+    for track in &tracks {
+        assert_eq!(
+            mus_backend::files::file_content_hash(track.file_path.as_ref()).unwrap(),
+            track.id
+        );
+    }
+    let mut actions = [events.try_recv().unwrap(), events.try_recv().unwrap()];
+    actions.sort_by(|a, b| a.action_key.cmp(&b.action_key));
+    assert_eq!(
+        actions[0].action_key.as_deref(),
+        Some("track_update_failed")
+    );
+    assert_eq!(actions[1].action_key.as_deref(), Some("track_updated"));
+}
+
+#[tokio::test]
+async fn scan_does_not_rename_a_track_edited_after_the_library_snapshot() {
+    let app = app_with_two_tagged_songs([("First", "Artist"), ("Second", "Artist")]).await;
+    let first = app.state.music_dir.join("Artist - First.wav");
+    let old = app.state.music_dir.join("a/Artist - First.wav");
+    fs::copy(&old, &first).unwrap();
+    fs::remove_file(old).unwrap();
+    let first_id = mus_backend::files::file_content_hash(&first).unwrap();
+    let second = app.state.music_dir.join("b/Artist - Second.wav");
+    let second_id = mus_backend::files::file_content_hash(&second).unwrap();
+    let key = format!("track:{first_id}");
+    let guard = app.state.mutation_lock(key.clone()).await;
+    let scan = tokio::spawn(mus_backend::scanner::scan_music_dir(app.state.clone()));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.state.mutation_locks.lock().await[&key].strong_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut events = app.state.events.subscribe();
+    let response = app
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/tracks/{second_id}"),
+            json!({"title": "Changed", "rename_file": false}),
+        )
+        .await;
+    assert_eq!(body_json(response).await["status"], "queued");
+    let edit = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(edit.action_key.as_deref(), Some("track_updated"));
+    drop(guard);
+    let result = scan.await.unwrap();
+    assert!(
+        second.is_file(),
+        "scanner undid the filename choice: {result:?}"
+    );
+    result.unwrap();
+    let id = mus_backend::files::file_content_hash(&second).unwrap();
+    let track = mus_backend::db::get_track(&app.state, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.file_path, second.to_string_lossy());
+    assert_eq!(track.title, "Changed");
+}
+
+#[tokio::test]
+async fn scan_skips_normalization_that_would_duplicate_another_track() {
+    let app = app_with_two_tagged_songs([("Song", " Artist "), ("Song", "Artist")]).await;
+    let path = app.state.music_dir.join("a/Artist - Song.wav");
+    let original = mus_backend::files::file_content_hash(&path).unwrap();
+    let imported = app.state.music_dir.join("b/Artist - Song.wav");
+    let imported_id = mus_backend::files::file_content_hash(&imported).unwrap();
+    let bytes = fs::read(&imported).unwrap();
+    let response = app
+        .request(
+            Method::DELETE,
+            &format!("/api/v1/tracks/{imported_id}"),
+            Body::empty(),
+        )
+        .await;
+    assert!(response.status().is_success());
+    fs::write(&imported, bytes).unwrap();
+    app.state
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE track SET artist=' Artist ' WHERE id=?1",
+            params![original],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        mus_backend::scanner::scan_music_dir(app.state.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            mus_backend::files::file_content_hash(&path).unwrap(),
+            original
+        );
+        assert_eq!(
+            mus_backend::files::file_content_hash(&imported).unwrap(),
+            imported_id
+        );
+        assert_eq!(
+            mus_backend::db::list_tracks(&app.state)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn disconnected_library_reports_a_warning_and_rejects_deletion() {
+    let app = TestApp::new();
+    let path = app.state.music_dir.join("Song.wav");
+    write_silent_wav(&path);
+    mus_backend::scanner::scan_music_dir(app.state.clone())
+        .await
+        .unwrap();
+    let id = mus_backend::files::file_content_hash(&path).unwrap();
+    let offline = app.state.data_dir.join("offline");
+    fs::rename(&app.state.music_dir, &offline).unwrap();
+    fs::create_dir(&app.state.music_dir).unwrap();
+    let info = app
+        .request(Method::GET, "/api/v1/system/info", Body::empty())
+        .await;
+    let status = body_json(info).await;
+    assert!(status["music_dir"]["warning"].is_string());
+    assert_eq!(status["music_dir"]["can_write"], false);
+    let permissions = app
+        .request(Method::GET, "/api/v1/system/permissions", Body::empty())
+        .await;
+    assert_eq!(body_json(permissions).await["can_write_music_files"], false);
+    let deletion = app
+        .request(
+            Method::DELETE,
+            &format!("/api/v1/tracks/{id}"),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(deletion.status(), StatusCode::FORBIDDEN);
+    let unrelated = app.state.music_dir.join("Song.wav");
+    write_silent_wav(&unrelated);
+    let mut bytes = fs::read(&unrelated).unwrap();
+    bytes[45] = 64;
+    fs::write(&unrelated, bytes).unwrap();
+    let requeue = app
+        .request(
+            Method::POST,
+            &format!("/api/v1/errors/tracks/{id}/requeue"),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(requeue.status(), StatusCode::FORBIDDEN);
+    assert!(
+        mus_backend::db::get_track(&app.state, &id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn system_info_reports_missing_music_directory() {
     let app = TestApp::new();
     fs::remove_dir(app.state.music_dir.clone()).unwrap();
@@ -1059,7 +1258,7 @@ async fn system_info_reports_missing_music_directory() {
 
 #[tokio::test]
 async fn cut_preview_is_read_only_and_rejects_invalid_ranges() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let path = app.state.music_dir.join("song.wav");
     write_silent_wav(&path);
     let original = fs::read(&path).unwrap();
@@ -1121,7 +1320,7 @@ async fn cut_preview_is_read_only_and_rejects_invalid_ranges() {
 
 #[tokio::test]
 async fn cut_updates_duration_hash_and_events_without_reordering_the_track() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let path = app.state.music_dir.join("song.wav");
     write_silent_wav(&path);
     app.insert_track(
@@ -1173,7 +1372,98 @@ async fn cut_updates_duration_hash_and_events_without_reordering_the_track() {
 }
 
 #[tokio::test]
-async fn cached_streams_reject_replacement_audio_before_scanner_reconciliation() {
+async fn failed_sqlite_commit_restores_audio_name_and_fingerprint_for_retry() {
+    for edit in [
+        json!({"rename_file":true}),
+        json!({"title":"Shorter", "rename_file":true,
+               "remove_section":{"start_seconds":0.25,"end_seconds":0.75}}),
+    ] {
+        let app = TestApp::new();
+        let original = app.state.music_dir.join("song.wav");
+        write_silent_wav(&original);
+        mus_backend::scanner::scan_music_dir(app.state.clone())
+            .await
+            .unwrap();
+        let before = fs::read(&original).unwrap();
+        let metadata = fs::metadata(&original).unwrap();
+        let id = mus_backend::files::file_content_hash(&original).unwrap();
+        assert!(
+            mus_backend::db::set_download_tags(&app.state, &id, &original, &["ost".into()])
+                .await
+                .unwrap()
+        );
+        app.state.db.lock().unwrap().execute_batch(
+            "CREATE TABLE commit_check (track_id TEXT REFERENCES track(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER reject_edit AFTER UPDATE OF file_path ON track
+             BEGIN INSERT INTO commit_check VALUES ('missing'); END;"
+        ).unwrap();
+        let mut events = app.state.events.subscribe();
+        let uri = format!("/api/v1/tracks/{id}");
+        let response = app.json(Method::PATCH, &uri, edit.clone()).await;
+        assert_eq!(body_json(response).await["status"], "queued");
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.action_key.as_deref(), Some("track_update_failed"));
+        assert!(
+            event.action_payload.unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("FOREIGN KEY")
+        );
+        assert_eq!(fs::read(&original).unwrap(), before);
+        assert_eq!(fs::read_dir(&app.state.music_dir).unwrap().count(), 1);
+        let restored = fs::metadata(&original).unwrap();
+        assert_eq!(restored.modified().unwrap(), metadata.modified().unwrap());
+        assert_eq!(
+            mus_backend::files::inode(&restored),
+            mus_backend::files::inode(&metadata)
+        );
+        let track = mus_backend::db::get_track(&app.state, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(track.file_path, original.to_string_lossy());
+        assert_eq!(
+            track.file_signature,
+            Some(mus_backend::files::file_signature(&restored))
+        );
+        assert_eq!(track.tags[0].name, "ost");
+        app.state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_edit")
+            .unwrap();
+        let retry = app.json(Method::PATCH, &uri, edit).await;
+        assert_eq!(body_json(retry).await["status"], "queued");
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event.action_key.as_deref(),
+            Some("track_updated"),
+            "{event:?}"
+        );
+        assert!(!original.exists());
+        assert!(
+            !fs::read_dir(app.state.data_dir.join(".cache"))
+                .unwrap()
+                .any(|entry| {
+                    entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".mus-backup-")
+                })
+        );
+    }
+}
+
+#[tokio::test]
+async fn stale_track_requests_reject_replacement_audio_before_scanner_reconciliation() {
     let app = TestApp::new();
     let path = app.state.music_dir.join("Song.wav");
     write_silent_wav(&path);
@@ -1205,6 +1495,28 @@ async fn cached_streams_reject_replacement_audio_before_scanner_reconciliation()
 
     let response = app.request(Method::HEAD, &opus_url, Body::empty()).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    let uri = format!("/api/v1/tracks/{id}");
+    let info = app
+        .request(Method::GET, &format!("{uri}/cut-info"), Body::empty())
+        .await;
+    assert_eq!(info.status(), StatusCode::CONFLICT);
+    let mut events = app.state.events.subscribe();
+    let edit = app
+        .json(Method::PATCH, &uri, json!({"rename_file": true}))
+        .await;
+    assert_eq!(body_json(edit).await["status"], "queued");
+    let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.action_key.as_deref(), Some("track_update_failed"));
+    let deletion = app.request(Method::DELETE, &uri, Body::empty()).await;
+    assert_eq!(deletion.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        mus_backend::files::file_content_hash(&path).unwrap(),
+        replacement_id
+    );
 
     fs::remove_dir_all(app.state.data_dir.join(format!(".cache/opus/{id}"))).unwrap();
     assert_eq!(
@@ -1557,7 +1869,7 @@ async fn covers_contract() {
 
 #[tokio::test]
 async fn track_update_delete_contract() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let not_found = app
         .json(
             Method::PATCH,
@@ -1625,7 +1937,7 @@ async fn track_update_delete_contract() {
 
 #[tokio::test]
 async fn queued_edit_failure_preserves_the_track_and_allows_a_later_edit() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let original = app.state.music_dir.join("original.mp3");
     let destination = app.state.music_dir.join("Artist - Song.mp3");
     fs::write(&original, b"original audio").unwrap();
@@ -1721,7 +2033,7 @@ async fn queued_edit_failure_preserves_the_track_and_allows_a_later_edit() {
 
 #[tokio::test]
 async fn deletion_waits_for_a_track_edit_and_uses_its_published_path() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let original = app.state.music_dir.join("original.mp3");
     let renamed = app.state.music_dir.join("renamed.mp3");
     fs::write(&original, b"original audio").unwrap();
@@ -1769,7 +2081,7 @@ async fn deletion_waits_for_a_track_edit_and_uses_its_published_path() {
 
 #[tokio::test]
 async fn deleting_a_track_whose_id_changes_during_an_edit_returns_not_found() {
-    let app = TestApp::new();
+    let app = TestApp::with_scanned_root().await;
     let path = app.state.music_dir.join("song.wav");
     write_silent_wav(&path);
     app.insert_track(
@@ -1981,6 +2293,76 @@ async fn downloads_contract() {
         .json(Method::POST, "/api/v1/downloads/metadata", json!({}))
         .await;
     assert_eq!(invalid_metadata.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn rename_cannot_take_a_missing_tracks_registered_path() {
+    let app = TestApp::new();
+    let original = app.state.music_dir.join("original.wav");
+    let destination = app.state.music_dir.join("Artist - Taken.wav");
+    write_silent_wav(&original);
+    write_silent_wav(&destination);
+    let mut bytes = fs::read(&destination).unwrap();
+    bytes[45] = 64;
+    fs::write(&destination, bytes).unwrap();
+    mus_backend::scanner::scan_music_dir(app.state.clone())
+        .await
+        .unwrap();
+    let id = mus_backend::files::file_content_hash(&original).unwrap();
+    fs::remove_file(&destination).unwrap();
+    let response = app
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/tracks/{id}"),
+            json!({"title": "Taken", "artist": "Artist", "rename_file": true}),
+        )
+        .await;
+    app.state.jobs.close();
+    app.state.jobs.wait().await;
+    assert!(!destination.exists());
+    assert_eq!(
+        mus_backend::files::file_content_hash(&original).unwrap(),
+        id
+    );
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn requeue_updates_the_existing_row_after_audio_repair() {
+    let app = TestApp::with_scanned_root().await;
+    let path = app.state.music_dir.join("repaired.wav");
+    fs::write(&path, b"broken audio").unwrap();
+    let id = mus_backend::files::file_content_hash(&path).unwrap();
+    app.insert_track(
+        &id,
+        "Song",
+        "Artist",
+        path.to_str().unwrap(),
+        false,
+        "ERROR",
+    );
+    app.set_tags(&id, &["ost"]);
+    write_silent_wav(&path);
+    let mut events = app.state.events.subscribe();
+    let response = app
+        .request(
+            Method::POST,
+            &format!("/api/v1/errors/tracks/{id}/requeue"),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let tracks = mus_backend::db::list_tracks(&app.state).await.unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].processing_status, "COMPLETE");
+    assert_eq!(
+        tracks[0].id,
+        mus_backend::files::file_content_hash(&path).unwrap()
+    );
+    assert_eq!(tracks[0].tags[0].name, "ost");
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.action_key.as_deref(), Some("track_updated"));
+    assert_eq!(event.action_payload.unwrap()["previous_id"], id);
 }
 
 #[tokio::test]

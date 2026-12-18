@@ -6,6 +6,7 @@ import Layout from "./+layout.svelte";
 import { trackStore } from "$lib/stores/trackStore";
 import { audioServiceStore } from "$lib/stores/audioServiceStore";
 import { handleMusEvent } from "$lib/services/eventHandlerService";
+import * as playerClient from "$lib/services/playerClient";
 import type { Track } from "$lib/types";
 
 const track: Track = {
@@ -29,6 +30,7 @@ const session = {
 let originalSession: PropertyDescriptor | undefined;
 let originalTitle: string;
 let savedTrackId: string | null;
+let playerStateStatus: number;
 
 function currentAudioTime() {
   const service = get(audioServiceStore);
@@ -37,6 +39,7 @@ function currentAudioTime() {
 
 beforeEach(() => {
   savedTrackId = track.id;
+  playerStateStatus = 200;
   originalTitle = document.title;
   document.title = "mus";
   originalSession = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
@@ -65,7 +68,11 @@ beforeEach(() => {
         return Promise.resolve(
           json(url.endsWith("/errors/tracks") ? [] : [track]),
         );
-      if (url.endsWith("/player/state"))
+      if (url.endsWith("/player/state")) {
+        if (playerStateStatus !== 200)
+          return Promise.resolve(
+            new Response(null, { status: playerStateStatus }),
+          );
         return Promise.resolve(
           json({
             current_track_id: savedTrackId,
@@ -77,6 +84,7 @@ beforeEach(() => {
             is_repeat: false,
           }),
         );
+      }
       if (url.endsWith("/system/permissions"))
         return Promise.resolve(json({ can_write_music_files: false }));
       return Promise.resolve(
@@ -128,6 +136,111 @@ afterEach(() => {
 });
 
 describe("selection cleanup through the layout", () => {
+  it("does not save fallback progress on hide after a failed restore until playback starts", async () => {
+    playerStateStatus = 503;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const sendBeacon = vi
+      .spyOn(playerClient, "sendPlayerStateBeacon")
+      .mockImplementation(() => {});
+    const children = createRawSnippet(() => ({ render: () => "<div></div>" }));
+    const { unmount } = render(Layout, { props: { children } });
+    try {
+      await waitFor(() => expect(document.title).toBe("Artist - Last track"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(sendBeacon).not.toHaveBeenCalled();
+
+      const service = get(audioServiceStore)!;
+      service.play();
+      service.setTime(14);
+      await tick();
+      sendBeacon.mockClear();
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(sendBeacon).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          current_track_id: track.id,
+          progress_seconds: 14,
+        }),
+      );
+    } finally {
+      unmount();
+    }
+  });
+
+  it("keeps precise playback time when the slider rounds to whole seconds", async () => {
+    const children = createRawSnippet(() => ({ render: () => "<div></div>" }));
+    const { unmount } = render(Layout, { props: { children } });
+    try {
+      await waitFor(() => expect(currentAudioTime()).toBe(32));
+      const audio = document.querySelector("audio");
+      if (!audio) throw new Error("Missing audio player");
+      expect(audio.getAttribute("src")).toBeNull();
+      expect(
+        document.querySelector('[aria-label="Playback position"]'),
+      ).toHaveAttribute("aria-valuemax", "180");
+      get(audioServiceStore)?.play();
+      audio.dispatchEvent(new Event("loadedmetadata"));
+      audio.currentTime = 32.75;
+      audio.dispatchEvent(new Event("timeupdate"));
+      await tick();
+      expect(currentAudioTime()).toBe(32.75);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("keeps playing through repeated songs when retracing shuffle history", async () => {
+    const children = createRawSnippet(() => ({ render: () => "<div></div>" }));
+    const { unmount } = render(Layout, { props: { children } });
+    try {
+      await waitFor(() => expect(currentAudioTime()).toBe(32));
+      const audio = document.querySelector("audio");
+      if (!audio) throw new Error("Missing audio player");
+      trackStore.toggleShuffle();
+      trackStore.enqueue(track.id, "next");
+      trackStore.nextTrack();
+      await tick();
+      expect(audio.paused).toBe(true);
+      trackStore.previousTrack();
+      await tick();
+      get(audioServiceStore)?.play();
+      audio.pause();
+      audio.dispatchEvent(new Event("ended"));
+      await tick();
+      expect(audio.paused).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("restarts a queued repeat and advances through the queue when audio ends", async () => {
+    const children = createRawSnippet(() => ({ render: () => "<div></div>" }));
+    const { unmount } = render(Layout, { props: { children } });
+    try {
+      await waitFor(() => expect(currentAudioTime()).toBe(32));
+      const audio = document.querySelector("audio");
+      if (!audio) throw new Error("Missing audio player");
+      trackStore.addTrack({
+        ...track,
+        id: "another",
+        opus_url: "/another.opus",
+      });
+      trackStore.enqueue("another", "last");
+      trackStore.enqueue(track.id, "next");
+      audio.dispatchEvent(new Event("ended"));
+      await tick();
+      expect(currentAudioTime()).toBe(0);
+      expect(audio.paused).toBe(false);
+      audio.dispatchEvent(new Event("ended"));
+      await tick();
+      expect(audio.src).toMatch(/\/another\.opus$/);
+      expect(audio.paused).toBe(false);
+      expect(get(trackStore).queue).toEqual([]);
+    } finally {
+      unmount();
+    }
+  });
+
   it("warms the next stream only after playback starts", async () => {
     const next = {
       ...track,

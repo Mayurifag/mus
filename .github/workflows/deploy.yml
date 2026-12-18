@@ -155,6 +155,40 @@ jobs:
             exit 0
           fi
           echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Read Watchtower targets
+        if: steps.release_gate.outputs.publish == 'true'
+        id: watchtower
+        shell: bash
+        env:
+          TARGETS: ${{ secrets.WATCHTOWER_TARGETS }}
+          URLS: ${{ secrets.WATCHTOWER_URLS }}
+          TOKENS: ${{ secrets.WATCHTOWER_TOKENS }}
+        run: |
+          if [[ -n "$TARGETS" ]]; then
+            mapfile -t pair < <(printf '%s' "${TARGETS//$'\r\n'/$'\n'}")
+            if [[ ${#pair[@]} != 2 ]]; then
+              echo "::error::Expected two lines in Watchtower targets"
+              exit 1
+            fi
+            URLS=${pair[0]}
+            TOKENS=${pair[1]}
+          else
+            URLS=${URLS%$'\n'}
+            TOKENS=${TOKENS%$'\n'}
+            URLS=${URLS%$'\r'}
+            TOKENS=${TOKENS%$'\r'}
+          fi
+          read -r -a urls <<< "$URLS"
+          read -r -a tokens <<< "$TOKENS"
+          if [[ "$URLS$TOKENS" == *[$'\r\n']* || ${#urls[@]} == 0 ||
+                ( ${#tokens[@]} != 1 && ${#tokens[@]} != "${#urls[@]}" ) ]]; then
+            echo "::error::Expected Watchtower URLs and one token or one token per URL"
+            exit 1
+          fi
+          for value in "${urls[@]}" "${tokens[@]}"; do
+            printf '::add-mask::%s\n' "${value//%/%25}"
+          done
+          printf 'urls=%s\ntokens=%s\n' "$URLS" "$TOKENS" >> "$GITHUB_OUTPUT"
       - name: Login to Docker Hub
         if: steps.release_gate.outputs.publish == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -191,8 +225,8 @@ jobs:
         if: steps.release_gate.outputs.publish == 'true'
         uses: Mayurifag/multiple-watchtowers-update-action@6a98d6c7f807abecc82a358bb69978157077fee4 # 1.0.1
         with:
-          watchtower-urls: ${{ secrets.WATCHTOWER_URLS }}
-          watchtower-tokens: ${{ secrets.WATCHTOWER_TOKENS }}
+          watchtower-urls: ${{ steps.watchtower.outputs.urls }}
+          watchtower-tokens: ${{ steps.watchtower.outputs.tokens }}
       - name: Save release build cache
         if: steps.release_gate.outputs.publish == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

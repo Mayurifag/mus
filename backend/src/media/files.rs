@@ -1,12 +1,224 @@
 //! Blocking file publication, including in-place writes and recovery backups.
 
-use std::{fs, io, path::Path, time::SystemTime};
+use std::{
+    fs,
+    io::{self, Read, Seek},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use tempfile::TempPath;
 
-use crate::files::{path_exists_as_different_file, paths_are_same_entry};
+use crate::files::{
+    AudioSourceChanged, file_signature, hash_audio_bytes, path_exists_as_different_file,
+    paths_are_same_entry,
+};
 
+#[derive(Debug)]
+pub(crate) struct PublishedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) metadata: fs::Metadata,
+    original: PathBuf,
+    original_mtime: SystemTime,
+    file: fs::File,
+    backup: Option<TempPath>,
+    expected_hash: Option<String>,
+}
+
+fn verify_file(file: &fs::File, path: &Path, expected: &fs::Metadata) -> Result<()> {
+    let signature = file_signature(expected);
+    for current in [file.metadata()?, fs::metadata(path)?] {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                current.dev() == expected.dev() && current.ino() == expected.ino(),
+                AudioSourceChanged
+            );
+        }
+        ensure!(file_signature(&current) == signature, AudioSourceChanged);
+    }
+    Ok(())
+}
+
+impl PublishedFile {
+    pub(crate) fn commit(mut self) {
+        if let Some(backup) = &mut self.backup {
+            backup.disable_cleanup(false);
+        }
+    }
+
+    fn verify(&self) -> Result<()> {
+        verify_file(&self.file, &self.path, &self.metadata)
+    }
+
+    fn validate_hash(&mut self) -> Result<()> {
+        if let Some(expected) = &self.expected_hash {
+            self.file.rewind()?;
+            ensure!(
+                hash_audio_bytes(&mut self.file)? == *expected,
+                AudioSourceChanged
+            );
+        }
+        self.verify()
+    }
+
+    fn partial_hash(&mut self, source: &Path) -> Result<String> {
+        let written = self.file.stream_position()?;
+        let mut backup = fs::File::open(self.backup.as_ref().expect("rewrites have a backup"))?;
+        backup.seek(io::SeekFrom::Start(written))?;
+        let remaining = self.metadata.len().saturating_sub(written);
+        Ok(hash_audio_bytes(
+            fs::File::open(source)?
+                .take(written)
+                .chain(backup.take(remaining)),
+        )?)
+    }
+
+    fn refresh_metadata(&mut self) -> Result<()> {
+        self.metadata = self
+            .file
+            .metadata()
+            .map_err(|error| self.retain_backup(error.into()))?;
+        Ok(())
+    }
+
+    fn restore(&mut self) -> Result<fs::Metadata> {
+        self.validate_hash()?;
+        if self.path != self.original {
+            move_path_and_touch(&self.path, &self.original, None)?;
+            self.path.clone_from(&self.original);
+            self.metadata = self.file.metadata()?;
+            self.validate_hash()?;
+        }
+        if let Some(backup) = &self.backup {
+            let mut input = fs::File::open(backup)?;
+            self.expected_hash = Some(hash_audio_bytes(&mut input)?);
+            input.rewind()?;
+            self.verify()?;
+            write_file(&mut input, &mut self.file)?;
+        }
+        self.file.set_modified(self.original_mtime)?;
+        self.metadata = self.file.metadata()?;
+        self.validate_hash()?;
+        Ok(self.metadata.clone())
+    }
+
+    fn retain_backup(&self, error: anyhow::Error) -> anyhow::Error {
+        if let Some(backup) = &self.backup {
+            let message = format!("{error}. Original backup retained at {}", backup.display());
+            error.context(message)
+        } else {
+            error
+        }
+    }
+
+    pub(crate) fn rollback(
+        mut self,
+        error: anyhow::Error,
+    ) -> (anyhow::Error, Option<fs::Metadata>) {
+        match self.restore() {
+            Ok(metadata) => {
+                self.commit();
+                (error, Some(metadata))
+            }
+            Err(restore_error) => {
+                let message =
+                    format!("Audio update failed: {error}. Recovery failed: {restore_error}");
+                (self.retain_backup(error.context(message)), None)
+            }
+        }
+    }
+}
+
+pub(super) fn publish_file(
+    source: Option<&Path>,
+    original: &Path,
+    destination: &Path,
+    modified: Option<SystemTime>,
+    cache_dir: &Path,
+    expected: fs::Metadata,
+    expected_hash: Option<String>,
+) -> Result<PublishedFile> {
+    if destination != original && path_exists_as_different_file(original, destination)? {
+        return Err(anyhow!("A file with this name already exists"));
+    }
+    let original_mtime = expected.modified()?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(original)?;
+    verify_file(&file, original, &expected)?;
+    let mut published = PublishedFile {
+        path: original.to_path_buf(),
+        original: original.to_path_buf(),
+        original_mtime,
+        file,
+        metadata: expected,
+        backup: None,
+        expected_hash,
+    };
+    if let Some(source) = source {
+        let mut staged = fs::File::open(source)?;
+        let mut path = allocate_path(cache_dir, "backup", original)?;
+        let mut copy = fs::OpenOptions::new().write(true).open(&path)?;
+        io::copy(&mut published.file, &mut copy)?;
+        copy.sync_all()?;
+        #[cfg(test)]
+        tests::AFTER_BACKUP.with(|hook| {
+            if let Some(change) = hook.take() {
+                change(original);
+            }
+        });
+        published.verify()?;
+        path.disable_cleanup(true);
+        published.backup = Some(path);
+        let result = write_file(&mut staged, &mut published.file);
+        published.refresh_metadata()?;
+        if let Err(error) = result {
+            published.expected_hash = Some(published.partial_hash(source).map_err(|check| {
+                let message =
+                    format!("Audio update failed: {error}. Cannot verify partial write: {check}");
+                published.retain_backup(check.context(message))
+            })?);
+            return Err(published.rollback(error).0);
+        }
+    }
+    if let Some(modified) = modified {
+        if let Err(error) = published.file.set_modified(modified) {
+            return Err(published.rollback(error.into()).0);
+        }
+        published.refresh_metadata()?;
+    }
+    if destination != original {
+        published
+            .verify()
+            .map_err(|error| published.retain_backup(error))?;
+        if let Err(error) = move_path_and_touch(original, destination, None) {
+            return Err(published.rollback(error).0);
+        }
+        published.path = destination.to_path_buf();
+        #[cfg(test)]
+        tests::AFTER_RENAME.with(|hook| {
+            if let Some(change) = hook.take() {
+                change(destination);
+            }
+        });
+        published.refresh_metadata()?;
+    }
+    if published.expected_hash.is_some() || destination.parent() == original.parent() {
+        published
+            .validate_hash()
+            .map_err(|error| published.retain_backup(error))?;
+    }
+    if let Some(source) = source {
+        let _ = fs::remove_file(source);
+    }
+    Ok(published)
+}
+
+#[cfg(test)]
 pub(super) fn publish_updated_file(
     source: &Path,
     original: &Path,
@@ -14,38 +226,16 @@ pub(super) fn publish_updated_file(
     modified: Option<SystemTime>,
     cache_dir: &Path,
 ) -> Result<()> {
-    if destination != original && path_exists_as_different_file(original, destination)? {
-        return Err(anyhow!("A file with this name already exists"));
-    }
-    let original_mtime = fs::metadata(original)?.modified()?;
-    let mut output = fs::OpenOptions::new().write(true).open(original)?;
-    let mut backup = allocate_path(cache_dir, "backup", original)?;
-    copy_over(original, &backup)?;
-    let result: Result<()> = (|| {
-        // Keep the original inode and OpenCloud xattrs when replacing its bytes.
-        write_contents(source, &mut output)?;
-        if let Some(modified) = modified {
-            output.set_modified(modified)?;
-        }
-        if destination != original {
-            move_path_and_touch(original, destination, None)?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        if let Err(restore_error) = write_contents(&backup, &mut output)
-            .and_then(|_| output.set_modified(original_mtime).map_err(Into::into))
-        {
-            backup.disable_cleanup(true);
-            let message = format!(
-                "Audio update failed: {error}. Recovery failed: {restore_error}. Original backup retained at {}",
-                backup.display()
-            );
-            return Err(error.context(message));
-        }
-        return Err(error);
-    }
-    let _ = fs::remove_file(source);
+    publish_file(
+        Some(source),
+        original,
+        destination,
+        modified,
+        cache_dir,
+        fs::metadata(original)?,
+        None,
+    )?
+    .commit();
     Ok(())
 }
 
@@ -113,14 +303,12 @@ fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
 
 pub(super) fn copy_over(source: &Path, destination: &Path) -> Result<()> {
     let mut output = fs::OpenOptions::new().write(true).open(destination)?;
-    write_contents(source, &mut output)
+    write_file(&mut fs::File::open(source)?, &mut output)
 }
 
-fn write_contents(source: &Path, output: &mut fs::File) -> Result<()> {
-    use io::Seek;
-    let mut input = fs::File::open(source)?;
+fn write_file(input: &mut fs::File, output: &mut fs::File) -> Result<()> {
     output.rewind()?;
-    let length = io::copy(&mut input, output)?;
+    let length = io::copy(input, output)?;
     output.set_len(length)?;
     output.sync_all()?;
     Ok(())
@@ -166,7 +354,10 @@ pub(super) fn allocate_path(dir: &Path, kind: &str, path: &Path) -> Result<TempP
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, io::Write, path::PathBuf};
+    use std::{
+        cell::{Cell, RefCell},
+        io::Write,
+    };
 
     const COMPETING_BYTES: &[u8] = b"competing file";
 
@@ -211,6 +402,116 @@ mod tests {
     }
     std::thread_local! {
         static CREATE_BEFORE_RENAME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        pub(super) static AFTER_BACKUP: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+        pub(super) static AFTER_RENAME: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+    }
+
+    #[test]
+    fn a_changed_source_after_backup_is_never_overwritten() {
+        for replace in [false, true] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let original = directory.path().join("song.mp3");
+            let cache = directory.path().join("cache");
+            fs::create_dir(&cache).unwrap();
+            let staged = cache.join("staged.mp3");
+            fs::write(&original, b"original").unwrap();
+            fs::write(&staged, b"edited").unwrap();
+            let change: fn(&Path) = if replace {
+                |path| {
+                    fs::rename(path, path.with_extension("moved")).unwrap();
+                    fs::write(path, COMPETING_BYTES).unwrap();
+                }
+            } else {
+                |path| fs::write(path, COMPETING_BYTES).unwrap()
+            };
+            AFTER_BACKUP.with(|hook| hook.set(Some(change)));
+            let error =
+                publish_updated_file(&staged, &original, &original, None, &cache).unwrap_err();
+            assert!(error.is::<AudioSourceChanged>());
+            assert_eq!(fs::read(&original).unwrap(), COMPETING_BYTES);
+            if replace {
+                assert_eq!(
+                    fs::read(original.with_extension("moved")).unwrap(),
+                    b"original"
+                );
+            }
+            assert_eq!(fs::read_dir(cache).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn publication_rejects_different_bytes_even_when_the_final_fingerprint_matches() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let original = directory.path().join("song.mp3");
+        let destination = directory.path().join("renamed.mp3");
+        let cache = directory.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let staged = cache.join("staged.mp3");
+        fs::write(&original, b"original").unwrap();
+        fs::write(&staged, b"edited").unwrap();
+        let hash = crate::files::file_content_hash(&staged).unwrap();
+        AFTER_RENAME.with(|hook| hook.set(Some(|path| fs::write(path, COMPETING_BYTES).unwrap())));
+        let error = publish_file(
+            Some(&staged),
+            &original,
+            &destination,
+            None,
+            &cache,
+            fs::metadata(&original).unwrap(),
+            Some(hash),
+        )
+        .expect_err("changed bytes accepted");
+        assert!(error.is::<AudioSourceChanged>());
+        assert_eq!(fs::read(destination).unwrap(), COMPETING_BYTES);
+        assert!(!original.exists());
+        let backup = fs::read_dir(cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path != &staged)
+            .unwrap();
+        assert_eq!(fs::read(backup).unwrap(), b"original");
+    }
+
+    #[test]
+    fn failed_commit_does_not_restore_over_a_newer_edit_or_reused_path() {
+        for replace_original in [false, true] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let original = directory.path().join("song.mp3");
+            let destination = directory.path().join("edited.mp3");
+            let cache = directory.path().join("cache");
+            fs::create_dir(&cache).unwrap();
+            let staged = cache.join("staged.mp3");
+            fs::write(&original, b"original").unwrap();
+            fs::write(&staged, b"edited").unwrap();
+            let hash = crate::files::file_content_hash(&staged).unwrap();
+            let published = publish_file(
+                Some(&staged),
+                &original,
+                &destination,
+                None,
+                &cache,
+                fs::metadata(&original).unwrap(),
+                Some(hash),
+            )
+            .unwrap();
+            let changed = if replace_original {
+                &original
+            } else {
+                &destination
+            };
+            fs::write(changed, COMPETING_BYTES).unwrap();
+            let (error, restored) = published.rollback(anyhow!("commit failed"));
+            assert!(restored.is_none());
+            assert_eq!(fs::read(changed).unwrap(), COMPETING_BYTES);
+            if replace_original {
+                assert_eq!(fs::read(destination).unwrap(), b"edited");
+            } else {
+                assert!(!original.exists());
+            }
+            let backup = fs::read_dir(cache).unwrap().next().unwrap().unwrap().path();
+            assert!(error.to_string().contains(&backup.display().to_string()));
+            assert_eq!(fs::read(backup).unwrap(), b"original");
+        }
     }
 
     fn create_before_rename(destination: &Path) -> impl Drop {

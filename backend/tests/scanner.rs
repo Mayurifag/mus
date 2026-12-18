@@ -298,16 +298,38 @@ async fn confirmed_download_tags_survive_restart_and_changed_file() {
     let mut tag = Tag::read_from_path(&chosen).unwrap();
     tag.set_album("Updated album");
     tag.write_to_path(&chosen, Version::Id3v23).unwrap();
+    let mut legacy_tag = Tag::read_from_path(&legacy).unwrap();
+    legacy_tag.set_title("Old [OST]");
+    legacy_tag.write_to_path(&legacy, Version::Id3v23).unwrap();
     scan_music_dir(state.clone()).await.unwrap();
-    let updated = db::list_tracks(&state)
-        .await
-        .unwrap()
-        .into_iter()
+    let tracks = db::list_tracks(&state).await.unwrap();
+    let updated = tracks
+        .iter()
         .find(|track| track.file_path == chosen.to_string_lossy())
         .unwrap();
     assert_ne!(updated.id, chosen_track.id);
     assert!(db::track_tags_finalized(&state, &updated.id).await.unwrap());
     assert!(updated.tags.is_empty());
+    let inferred = tracks
+        .iter()
+        .find(|track| track.title == "Old [OST]")
+        .unwrap();
+    assert_eq!(inferred.tags.len(), 1);
+    assert_eq!(inferred.tags[0].name, "ost");
+    assert!(
+        !db::track_tags_finalized(&state, &inferred.id)
+            .await
+            .unwrap()
+    );
+
+    legacy_tag.set_title("Old");
+    legacy_tag
+        .write_to_path(&inferred.file_path, Version::Id3v23)
+        .unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    let tracks = db::list_tracks(&state).await.unwrap();
+    let unmarked = tracks.iter().find(|track| track.title == "Old").unwrap();
+    assert!(unmarked.tags.is_empty());
 }
 
 #[tokio::test]
@@ -652,7 +674,14 @@ async fn initial_scan_announces_identical_copies_only_once() {
     fs::copy(&first, &second).unwrap();
     let mut events = state.events.subscribe();
     scan_music_dir(state.clone()).await.unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
     assert_eq!(db::list_tracks(&state).await.unwrap().len(), 1);
+    let paths = mus_backend::files::audio_paths(&state.music_dir).unwrap();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(
+        file_content_hash(&paths[0]).unwrap(),
+        file_content_hash(&paths[1]).unwrap()
+    );
     let mut added = 0;
     while let Ok(event) = events.try_recv() {
         if event.action_key.as_deref() == Some("track_added") {
@@ -695,17 +724,11 @@ async fn remaining_copy_keeps_the_library_entry_when_registered_copy_disappears(
 #[tokio::test]
 async fn scan_music_dir_removes_existing_unparseable_audio_files() {
     let (_tmp, state) = make_state();
-    let path = state.music_dir.join("broken.mp3");
+    let path = state.music_dir.join("Song.wav");
+    write_silent_wav(&path);
+    scan_music_dir(state.clone()).await.unwrap();
+    assert_eq!(db::list_tracks(&state).await.unwrap().len(), 1);
     fs::write(&path, b"not real audio").unwrap();
-    let id = "1111111111111111111111111111111111111111111111111111111111111111";
-    {
-        let conn = state.db.lock().unwrap();
-        conn.execute(
-            "INSERT INTO track (id,title,artist,duration,file_path,added_at,updated_at,has_cover,processing_status) VALUES (?1,?2,?3,?4,?5,?6,?7,0,'COMPLETE')",
-            params![id, "broken", "Artist", 0, path.to_string_lossy(), 100, 100],
-        )
-        .unwrap();
-    }
 
     scan_music_dir(state.clone()).await.unwrap();
 
@@ -1115,6 +1138,178 @@ async fn scan_music_dir_detects_preserved_mtime_content_changes() {
 }
 
 #[tokio::test]
+async fn first_scan_after_upgrade_rejects_an_unrelated_music_mount() {
+    let (_tmp, state) = make_state();
+    let path = state.music_dir.join("original.wav");
+    write_silent_wav(&path);
+    scan_music_dir(state.clone()).await.unwrap();
+    let id = file_content_hash(&path).unwrap();
+    assert!(
+        db::set_download_tags(&state, &id, &path, &["ost".into()])
+            .await
+            .unwrap()
+    );
+    {
+        let mut conn = state.db.lock().unwrap();
+        conn.execute_batch("DROP TABLE music_root; PRAGMA user_version = 8;")
+            .unwrap();
+        db::init_db(&mut conn).unwrap();
+    }
+    let offline = state.data_dir.join("offline");
+    fs::rename(&state.music_dir, &offline).unwrap();
+    fs::create_dir(&state.music_dir).unwrap();
+    create_mp3(&state.music_dir.join("other.mp3"), "Other", "Artist");
+    assert!(scan_music_dir(state.clone()).await.is_err());
+    assert_eq!(
+        db::get_track(&state, &id).await.unwrap().unwrap().tags[0].name,
+        "ost"
+    );
+    fs::rename(&state.music_dir, state.data_dir.join("other")).unwrap();
+    fs::rename(offline, &state.music_dir).unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    assert_eq!(db::list_tracks(&state).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn failed_registration_restores_the_original_filename_and_tags() {
+    let (_tmp, state) = make_state();
+    let path = state.music_dir.join("original.mp3");
+    create_mp3(&path, "Song", "Artist");
+    let original = fs::read(&path).unwrap();
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_import BEFORE INSERT ON track
+             BEGIN SELECT RAISE(ABORT, 'registration failed'); END;",
+        )
+        .unwrap();
+    let error = scan_music_dir(state.clone()).await.unwrap_err();
+    assert!(format!("{error:#}").contains("registration failed"));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&state.music_dir).unwrap().count(), 1);
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_import")
+        .unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    let renamed = state.music_dir.join("Artist - Song.mp3");
+    let id = file_content_hash(&renamed).unwrap();
+    assert!(db::get_track(&state, &id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn long_metadata_keeps_the_existing_filename_without_blocking_discovery() {
+    let (_tmp, state) = make_state();
+    let title = "Музыка".repeat(24);
+    let path = state.music_dir.join("Artist - Short.mp3");
+    create_mp3(&path, &title, "Artist");
+    write_silent_wav(&state.music_dir.join("other.wav"));
+    for _ in 0..2 {
+        scan_music_dir(state.clone()).await.unwrap();
+        let tracks = db::list_tracks(&state).await.unwrap();
+        assert_eq!(tracks.len(), 2);
+        let id = file_content_hash(&path).unwrap();
+        assert_eq!(
+            db::get_track(&state, &id).await.unwrap().unwrap().title,
+            title
+        );
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_import_and_replacement_keep_their_distinct_id3_versions() {
+    let (_tmp, state) = make_state();
+    let replacement = state.music_dir.join("replacement.wav");
+    let added = state.music_dir.join("added.wav");
+    write_silent_wav(&replacement);
+    scan_music_dir(state.clone()).await.unwrap();
+    let old_id = file_content_hash(&replacement).unwrap();
+    assert!(
+        db::set_download_tags(&state, &old_id, &replacement, &["ost".into()])
+            .await
+            .unwrap()
+    );
+    let mut tag = Tag::new();
+    tag.set_title("Song");
+    for (path, version) in [(&added, Version::Id3v24), (&replacement, Version::Id3v23)] {
+        write_silent_wav(path);
+        tag.write_to_path(path, version).unwrap();
+    }
+    let added_id = file_content_hash(&added).unwrap();
+    let replaced_id = file_content_hash(&replacement).unwrap();
+    assert_ne!(added_id, replaced_id);
+    scan_music_dir(state.clone()).await.unwrap();
+    assert_eq!(file_content_hash(&added).unwrap(), added_id);
+    assert_eq!(file_content_hash(&replacement).unwrap(), replaced_id);
+    let updated = db::get_track(&state, &replaced_id).await.unwrap().unwrap();
+    assert_eq!(updated.tags[0].name, "ost");
+    assert_eq!(db::list_tracks(&state).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn standardization_cannot_merge_distinct_files_or_discard_categories() {
+    let (_tmp, state) = make_state();
+    let original = state.music_dir.join("original.wav");
+    let replacement = state.music_dir.join("replacement.wav");
+    let mut tag = Tag::new();
+    tag.set_title("Song");
+    write_silent_wav(&original);
+    tag.write_to_path(&original, Version::Id3v24).unwrap();
+    let v24 = fs::read(&original).unwrap();
+    write_silent_wav(&replacement);
+    tag.set_title("Other");
+    tag.write_to_path(&replacement, Version::Id3v23).unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    let standard_id = file_content_hash(&original).unwrap();
+    let old_id = file_content_hash(&replacement).unwrap();
+    assert!(
+        db::set_download_tags(&state, &old_id, &replacement, &["ost".into()])
+            .await
+            .unwrap()
+    );
+
+    fs::write(&replacement, v24).unwrap();
+    let distinct_id = file_content_hash(&replacement).unwrap();
+    assert_ne!(standard_id, distinct_id);
+    let mut events = state.events.subscribe();
+    for _ in 0..2 {
+        scan_music_dir(state.clone()).await.unwrap();
+        assert_eq!(file_content_hash(&original).unwrap(), standard_id);
+        assert_eq!(file_content_hash(&replacement).unwrap(), distinct_id);
+        let updated = db::get_track(&state, &distinct_id).await.unwrap().unwrap();
+        assert_eq!(updated.file_path, replacement.to_string_lossy());
+        assert_eq!(updated.tags[0].name, "ost");
+        assert_eq!(db::list_tracks(&state).await.unwrap().len(), 2);
+    }
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.action_key.as_deref(), Some("track_updated"));
+    assert_eq!(event.action_payload.unwrap()["previous_id"], old_id);
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn unreadable_id3_frames_do_not_block_other_imports_or_get_rewritten() {
+    let (_tmp, state) = make_state();
+    let path = state.music_dir.join("original.mp3");
+    create_mp3(&path, "Song", "Artist");
+    let mut bytes = fs::read(&path).unwrap();
+    let title = bytes.windows(4).position(|part| part == b"TIT2").unwrap();
+    bytes[title + 10] = 0xff;
+    fs::write(&path, &bytes).unwrap();
+    assert!(Tag::read_from_path(&path).is_err());
+    let other = state.music_dir.join("other.wav");
+    write_silent_wav(&other);
+    scan_music_dir(state.clone()).await.unwrap();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    let id = file_content_hash(&other).unwrap();
+    assert!(db::get_track(&state, &id).await.unwrap().is_some());
+}
+
+#[tokio::test]
 async fn scan_music_dir_standardizes_id3_tags() {
     let (_tmp, state) = make_state();
     let path = state.music_dir.join("song.mp3");
@@ -1122,9 +1317,18 @@ async fn scan_music_dir_standardizes_id3_tags() {
     let mut tag = Tag::read_from_path(&path).unwrap();
     tag.set_title("Tagged Song");
     tag.write_to_path(&path, Version::Id3v24).unwrap();
+    let v24 = fs::read(&path).unwrap();
     scan_music_dir(state.clone()).await.unwrap();
 
     let tracks = db::list_tracks(&state).await.unwrap();
     let tag = Tag::read_from_path(&tracks[0].file_path).unwrap();
     assert_eq!(tag.version(), Version::Id3v23);
+
+    let added = state.music_dir.join("new import.mp3");
+    fs::write(&added, v24).unwrap();
+    let added_id = file_content_hash(&added).unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    assert_eq!(file_content_hash(&added).unwrap(), added_id);
+    assert!(db::get_track(&state, &added_id).await.unwrap().is_some());
+    assert_eq!(db::list_tracks(&state).await.unwrap().len(), 2);
 }

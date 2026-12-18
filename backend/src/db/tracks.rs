@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use super::{
     run,
     tags::{
-        TrackTagScope, add_inferred_track_tags, load_track_tags, set_track_tags_conn, track_tags,
+        TrackTagScope, load_track_tags, refresh_inferred_tags, set_track_tags_conn, track_tags,
     },
 };
 use anyhow::{Result, ensure};
@@ -11,8 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::{
-    categories::inferred_tag_names,
-    files::is_hash_id,
+    files::{AudioSourceChanged, is_hash_id, verify_audio_source},
     media::read_cover_thumbhash,
     models::{Tag, Track},
     state::AppState,
@@ -87,6 +86,32 @@ pub(crate) struct ScanTrack {
     pub inode: Option<i64>,
     pub file_signature: Option<String>,
     pub complete: bool,
+}
+
+impl From<Track> for ScanTrack {
+    fn from(track: Track) -> Self {
+        Self {
+            id: track.id,
+            file_path: track.file_path,
+            title: track.title,
+            artist: track.artist,
+            inode: track.inode,
+            file_signature: track.file_signature,
+            complete: track.processing_status == "COMPLETE",
+        }
+    }
+}
+
+pub(crate) async fn registered_track_id(state: &AppState, path: &Path) -> Result<Option<String>> {
+    let path = path.to_string_lossy().into_owned();
+    run(state, move |conn| {
+        Ok(conn
+            .query_row("SELECT id FROM track WHERE file_path = ?1", [path], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    })
+    .await
 }
 
 pub(crate) async fn scan_tracks(
@@ -198,7 +223,7 @@ pub async fn save_track(
     run(state, move |conn| {
         let tx = conn.transaction()?;
         tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
-        tx.execute(
+        let changed = tx.execute(
             "UPDATE track SET id=?1, title=?2, artist=?3, duration=?4, file_path=?5,
                 updated_at=?6, has_cover=?7, inode=?8, file_signature=?9,
                 processing_status=?10, last_error=?11, cover_thumbhash=?12 WHERE id=?13",
@@ -218,11 +243,19 @@ pub async fn save_track(
                 old_id,
             ],
         )?;
+        ensure!(changed == 1, AudioSourceChanged);
         update_track_references(&tx, &old_id, &track.id)?;
         if let Some((tag_names, finalize_tags)) = tag_changes {
             set_track_tags_conn(&tx, &track.id, &tag_names, finalize_tags)?;
         }
         let tags = track_tags(&tx, &track.id)?;
+        if let Some(signature) = track.file_signature.as_deref() {
+            verify_audio_source(
+                &std::fs::metadata(&track.file_path)?,
+                track.inode,
+                Some(signature),
+            )?;
+        }
         tx.commit()?;
         Ok(tags)
     })
@@ -238,13 +271,20 @@ pub(crate) async fn upsert_scanned_track(
     let existing_id = existing_id.map(str::to_owned);
     run(state, move |conn| {
         let tx = conn.transaction()?;
-        let added_at = if let Some(existing_id) = existing_id {
+        let previous_title: Option<String> = tx
+            .query_row(
+                "SELECT title FROM track WHERE id = ?1 AND tags_finalized = 0",
+                [existing_id.as_deref().unwrap_or(&track.id)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (added_at, finalized) = if let Some(existing_id) = existing_id {
             tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
-            let added_at = tx.query_row(
+            let saved = tx.query_row(
                 "UPDATE track SET id=?1, title=?2, artist=?3, duration=?4, file_path=?5,
                     updated_at=?6, inode=?7, file_signature=?8,
                     processing_status='COMPLETE', last_error=NULL, has_cover=?9, cover_thumbhash=?10
-                 WHERE id=?11 RETURNING added_at",
+                 WHERE id=?11 RETURNING added_at, tags_finalized",
                 params![
                     track.id,
                     track.title,
@@ -258,10 +298,10 @@ pub(crate) async fn upsert_scanned_track(
                     track.cover_thumbhash,
                     existing_id,
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
             )?;
             update_track_references(&tx, &existing_id, &track.id)?;
-            added_at
+            saved
         } else {
             tx.query_row(
                 "INSERT INTO track (id, title, artist, duration, file_path, added_at, updated_at,
@@ -273,7 +313,7 @@ pub(crate) async fn upsert_scanned_track(
                     file_signature=excluded.file_signature,
                     cover_thumbhash=excluded.cover_thumbhash,
                     processing_status='COMPLETE', last_error=NULL
-                 RETURNING added_at",
+                 RETURNING added_at, tags_finalized",
                 params![
                     track.id,
                     track.title,
@@ -286,10 +326,12 @@ pub(crate) async fn upsert_scanned_track(
                     track.file_signature,
                     track.cover_thumbhash,
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
             )?
         };
-        add_inferred_track_tags(&tx, &track.id, &inferred_tag_names(&track.title))?;
+        if !finalized {
+            refresh_inferred_tags(&tx, &track.id, previous_title.as_deref(), &track.title)?;
+        }
         let tags = track_tags(&tx, &track.id)?;
         tx.commit()?;
         Ok((added_at, tags))
@@ -332,7 +374,7 @@ pub(crate) async fn relocate_tracks(
                 "DELETE FROM track WHERE id = ?1 AND file_path = ?2",
                 params![id, path],
             )?;
-            ensure!(removed == 1, "replaced track changed during scan");
+            ensure!(removed == 1, AudioSourceChanged);
         }
         // Vacate every old path before enforcing uniqueness on the final paths.
         // These transaction-local keys cannot be filesystem paths (they contain NUL).
@@ -343,7 +385,7 @@ pub(crate) async fn relocate_tracks(
         for change in &moves {
             ensure!(
                 vacate.execute(params![change.id, change.from])? == 1,
-                "moved track changed during scan"
+                AudioSourceChanged
             );
         }
         drop(vacate);

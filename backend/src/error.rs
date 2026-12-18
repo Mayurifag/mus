@@ -68,6 +68,12 @@ impl std::error::Error for AppError {
     }
 }
 
+impl From<crate::files::AudioSourceChanged> for AppError {
+    fn from(error: crate::files::AudioSourceChanged) -> Self {
+        Self::conflict(&error.to_string())
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         (self.status, Json(json!({"detail": self.message}))).into_response()

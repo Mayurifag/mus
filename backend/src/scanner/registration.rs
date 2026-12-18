@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -11,10 +11,15 @@ use crate::{
     audio_names::{generate_filename, normalize_artists, normalize_text, parse_artists},
     db::{self, ScanTrack, TrackMove},
     derived::delete_track_derived_files,
-    files::{can_write, file_content_hash, file_signature, inode},
-    media::{AudioUpdate, MediaMetadata, apply_audio_update, extract_cover, read_metadata},
+    files::{
+        AudioSourceChanged, can_write, file_content_hash, file_signature, inode,
+        verify_audio_source,
+    },
+    media::{AudioUpdate, MediaMetadata, extract_cover, prepare_audio_update, read_metadata},
     models::{Track, TrackDto},
     state::AppState,
+    time::{now, system_time_secs},
+    tracks::publish_track_edit,
 };
 
 // A duplicate returns no registered path, so callers do not alter the existing track.
@@ -23,33 +28,48 @@ pub(crate) async fn upsert_path(
     path: &Path,
     title: Option<String>,
     artist: Option<String>,
+    previous: Option<&ScanTrack>,
 ) -> Result<(TrackDto, Option<PathBuf>)> {
-    let metadata = read_metadata(path).await?;
     let snapshot = file_snapshot(path).await?;
-    upsert_path_with_snapshot(state, path, title, artist, snapshot, metadata, None)
-        .await
-        .map(|(track, _, registered_path)| (track, registered_path))
+    let metadata = read_metadata(path).await?;
+    upsert_path_with_snapshot(
+        state,
+        path,
+        (title, artist),
+        snapshot,
+        metadata,
+        previous,
+        &HashMap::new(),
+    )
+    .await
+    .map(|(track, _, registered_path)| (track, registered_path))
 }
 
 pub(super) async fn upsert_path_with_snapshot(
     state: &AppState,
     path: &Path,
-    title_override: Option<String>,
-    artist_override: Option<String>,
+    (title_override, artist_override): (Option<String>, Option<String>),
     snapshot: FileSnapshot,
     metadata: MediaMetadata,
-    existing_id: Option<String>,
+    previous: Option<&ScanTrack>,
+    inputs: &HashMap<String, usize>,
 ) -> Result<(TrackDto, bool, Option<PathBuf>)> {
+    let existing_id = previous.map(|track| track.id.as_str());
     let _guard = state
         .mutation_lock(
             existing_id
-                .as_deref()
                 .map(|id| format!("track:{id}"))
                 .unwrap_or_else(|| format!("path:{}", path.to_string_lossy())),
         )
         .await;
+    if let Some(track) = previous {
+        ensure!(
+            super::still_registered(state, track).await?,
+            AudioSourceChanged
+        );
+    }
     if let Some(track) = db::get_track(state, &snapshot.content_hash).await?
-        && is_existing_copy(&track, &path.to_string_lossy(), existing_id.as_deref()).await?
+        && reconcile_duplicate(state, &track, path, &snapshot, previous).await?
     {
         return Ok((track.into(), false, None));
     }
@@ -61,46 +81,77 @@ pub(super) async fn upsert_path_with_snapshot(
     let target_path = if !writable {
         None
     } else if can_broadly_rename {
-        generated_filename_path(path, &artist, &title)?
+        generated_filename_path(path, &artist, &title)
     } else {
-        normalized_artist_filename(path, &artist, &title)?
+        normalized_artist_filename(path, &artist, &title)
     };
-    let target_path = match target_path {
-        Some(path) if !fs::try_exists(&path).await? => Some(path),
-        _ => None,
-    };
-    let update = apply_audio_update(
+    let target_path = available_target(state, target_path, existing_id).await?;
+    let cache_dir = state.data_dir.join(".cache");
+    let prepared = prepare_audio_update(
         path,
-        &state.data_dir.join(".cache"),
+        &cache_dir,
         AudioUpdate {
             title: None,
             artist: None,
             cover_jpeg_path: None,
             remove_section: None,
             target_path: target_path.as_deref(),
-            standardize_tags: writable,
+            standardize_tags: writable
+                && inputs
+                    .get(&snapshot.content_hash)
+                    .is_none_or(|count| *count == 1),
             update_mtime: true,
         },
     )
     .await?;
-    let path = update.path;
-    let snapshot = if update.changed {
-        file_snapshot(&path).await?
+    let staged_hash = prepared.staged_hash().await?;
+    let output_id = staged_hash.as_deref().unwrap_or(&snapshot.content_hash);
+    let guard = state.publication_lock(output_id).await;
+    let registered = db::get_track(state, output_id).await?;
+    let keep_original = output_id != snapshot.content_hash
+        && existing_id != Some(output_id)
+        && (inputs.contains_key(output_id)
+            || registered
+                .as_ref()
+                .is_some_and(|track| Path::new(&track.file_path) != path));
+    let (_publication, registered) = if keep_original {
+        drop(guard);
+        let guard = state.publication_lock(&snapshot.content_hash).await;
+        (guard, db::get_track(state, &snapshot.content_hash).await?)
     } else {
-        snapshot
+        (guard, registered)
     };
-    let file_path = path.to_string_lossy().to_string();
-    let updated_at = snapshot.mtime;
-    let id = snapshot.content_hash.clone();
-    let registered = db::get_track(state, &id).await?;
     let is_new = existing_id.is_none() && registered.is_none();
     if let Some(track) = registered
-        && is_existing_copy(&track, &file_path, existing_id.as_deref()).await?
+        && reconcile_duplicate(state, &track, path, &snapshot, previous).await?
     {
         return Ok((track.into(), false, None));
     }
+    let published = if keep_original || (staged_hash.is_none() && target_path.is_none()) {
+        None
+    } else {
+        Some(
+            prepared
+                .publish_for_edit(
+                    inode(&snapshot.meta),
+                    Some(&snapshot.file_signature),
+                    Some(output_id),
+                )
+                .await?,
+        )
+    };
+    let (path, meta, id) = match &published {
+        Some(file) => (file.path.as_path(), &file.metadata, output_id),
+        None => (path, &snapshot.meta, snapshot.content_hash.as_str()),
+    };
+    let file_path = path.to_string_lossy().to_string();
+    let updated_at = meta
+        .modified()
+        .ok()
+        .and_then(system_time_secs)
+        .unwrap_or_else(now);
     let mut track = Track {
-        id: id.clone(),
+        id: id.to_owned(),
         title,
         artist,
         duration: metadata.duration,
@@ -109,41 +160,77 @@ pub(super) async fn upsert_path_with_snapshot(
         updated_at,
         has_cover: false,
         cover_thumbhash: None,
-        inode: inode(&snapshot.meta),
-        file_signature: Some(snapshot.file_signature),
+        inode: inode(meta),
+        file_signature: Some(file_signature(meta)),
         processing_status: "COMPLETE".into(),
         last_error: None,
         tags: Vec::new(),
     };
     if metadata.has_video {
-        let cover = extract_cover(&path, &state.covers_dir, &id)
+        let cover = extract_cover(path, &state.covers_dir, id)
             .await
             .unwrap_or_default();
         track.has_cover = cover.is_some();
         track.cover_thumbhash = cover.and_then(|cover| cover.thumbhash);
     }
-    (track.added_at, track.tags) =
-        db::upsert_scanned_track(state, &track, existing_id.as_deref()).await?;
-    if let Some(old_id) = existing_id.as_deref().filter(|old_id| *old_id != id) {
+    let path = path.to_path_buf();
+    let saved = async {
+        verify_audio_source(
+            &fs::metadata(&path).await?,
+            track.inode,
+            track.file_signature.as_deref(),
+        )?;
+        db::upsert_scanned_track(state, &track, existing_id).await
+    }
+    .await;
+    (track.added_at, track.tags) = match (saved, published) {
+        (Ok(saved), file) => {
+            if let Some(file) = file {
+                file.commit();
+            }
+            saved
+        }
+        (Err(error), file) => {
+            if is_new && track.has_cover {
+                delete_track_derived_files(state, id).await;
+            }
+            return Err(match file {
+                Some(file) => tokio::task::spawn_blocking(move || file.rollback(error).0).await?,
+                None => error,
+            });
+        }
+    };
+    if let Some(old_id) = existing_id.filter(|old_id| *old_id != id) {
         delete_track_derived_files(state, old_id).await;
     }
     Ok((track.into(), is_new, Some(path)))
 }
 
-async fn is_existing_copy(track: &Track, path: &str, previous_id: Option<&str>) -> Result<bool> {
-    if previous_id == Some(track.id.as_str())
-        || track.file_path == path
+async fn reconcile_duplicate(
+    state: &AppState,
+    track: &Track,
+    path: &Path,
+    snapshot: &FileSnapshot,
+    previous: Option<&ScanTrack>,
+) -> Result<bool> {
+    if previous.is_some_and(|prior| prior.id == track.id)
+        || Path::new(&track.file_path) == path
         || !if_present(fs::metadata(&track.file_path).await)?.is_some_and(|meta| meta.is_file())
     {
         return Ok(false);
     }
-    if previous_id.is_none() {
+    let Some(previous) = previous else {
+        snapshot.verify(path).await?;
         return Ok(true);
-    }
+    };
     // Before dropping a registered entry, confirm the other file still has these bytes.
     let original = PathBuf::from(&track.file_path);
     let hash = tokio::task::spawn_blocking(move || file_content_hash(&original)).await??;
-    Ok(hash == track.id)
+    if hash != track.id {
+        return Ok(false);
+    }
+    super::unregister_locked(state, previous, Some((path, snapshot))).await?;
+    Ok(true)
 }
 
 pub(super) enum Relocation {
@@ -165,6 +252,7 @@ enum MoveEnd {
 
 pub(super) async fn relocate_registered_paths(
     state: &AppState,
+    current: &mut HashSet<String>,
     path: &Path,
     replaced: Option<&ScanTrack>,
     snapshot: &FileSnapshot,
@@ -205,10 +293,7 @@ pub(super) async fn relocate_registered_paths(
             file_signature: at_destination.file_signature.clone(),
         });
         if closed {
-            ensure!(
-                Path::new(&from) == path,
-                "registered path changed during scan"
-            );
+            ensure!(Path::new(&from) == path, AudioSourceChanged);
             break MoveEnd::Cycle;
         }
 
@@ -230,7 +315,12 @@ pub(super) async fn relocate_registered_paths(
         if source.file_signature.as_deref() == Some(&signature) {
             return Ok(copy_or_ambiguous(moves));
         }
-        next_snapshot = file_snapshot_from_metadata(path, meta, signature).await?;
+        next_snapshot = match file_snapshot_from_metadata(path, meta, signature).await {
+            Err(error) if super::source_disappeared(path, &error).await? => {
+                return Ok(ambiguous_moves(moves));
+            }
+            result => result?,
+        };
         if moves
             .last()
             .is_some_and(|change| change.id == next_snapshot.content_hash)
@@ -246,6 +336,8 @@ pub(super) async fn relocate_registered_paths(
         at_destination = &next_snapshot;
     };
 
+    current.insert(path.to_string_lossy().into_owned());
+    current.extend(moves.iter().map(|change| change.from.clone()));
     let displaced = replaced.filter(|_| !matches!(end, MoveEnd::Cycle));
     if let Some(track) = displaced {
         seen.insert(track.id.clone());
@@ -256,18 +348,22 @@ pub(super) async fn relocate_registered_paths(
     }
     let (moves, replacement) = tokio::task::spawn_blocking(move || -> Result<_> {
         for change in &moves {
-            verify_signature(Path::new(&change.to), &change.file_signature)?;
+            verify_destination(Path::new(&change.to), change.inode, &change.file_signature)?;
         }
         let replacement = match end {
             MoveEnd::Missing(path) => {
                 ensure!(
                     !if_present(std::fs::metadata(path))?.is_some_and(|meta| meta.is_file()),
-                    "audio source reappeared during scan"
+                    AudioSourceChanged
                 );
                 None
             }
             MoveEnd::Replaced(replacement) => {
-                verify_signature(&replacement.0, &replacement.1.file_signature)?;
+                verify_destination(
+                    &replacement.0,
+                    inode(&replacement.1.meta),
+                    &replacement.1.file_signature,
+                )?;
                 Some(replacement)
             }
             MoveEnd::Cycle => None,
@@ -305,12 +401,9 @@ fn ambiguous_moves(moves: Vec<TrackMove>) -> Relocation {
     )
 }
 
-fn verify_signature(path: &Path, signature: &str) -> Result<()> {
-    let meta = std::fs::metadata(path)?;
-    ensure!(
-        meta.is_file() && file_signature(&meta) == signature,
-        "audio file changed during scan"
-    );
+fn verify_destination(path: &Path, expected_inode: Option<i64>, signature: &str) -> Result<()> {
+    let meta = if_present(std::fs::metadata(path))?.ok_or(AudioSourceChanged)?;
+    verify_audio_source(&meta, expected_inode, Some(signature))?;
     Ok(())
 }
 
@@ -336,13 +429,13 @@ pub(super) async fn normalize_existing_track(
     let title = normalize_text(&track.title);
     let artist = normalize_artists(&track.artist);
     // Preserve saved filename choices; only normalize equivalent filename formatting.
-    let target_path = normalized_artist_filename(path, &artist, &title)?;
+    let target_path = normalized_artist_filename(path, &artist, &title);
     if title == track.title && artist == track.artist && target_path.is_none() {
         return Ok(None);
     }
     let _guard = state.mutation_lock(format!("track:{}", track.id)).await;
     // Only apply normalization to the audio snapshot we inspected.
-    let Some(mut registered) = db::get_track(state, &track.id).await?.filter(|current| {
+    let Some(registered) = db::get_track(state, &track.id).await?.filter(|current| {
         current.file_path == track.file_path
             && current.file_signature == track.file_signature
             && current.title == track.title
@@ -350,19 +443,16 @@ pub(super) async fn normalize_existing_track(
     }) else {
         return Ok(None);
     };
-    let target_path = match target_path {
-        Some(path) if !fs::try_exists(&path).await? => Some(path),
-        _ => None,
-    };
+    let target_path = available_target(state, target_path, Some(&track.id)).await?;
     if title == track.title && artist == track.artist && target_path.is_none() {
         return Ok(None);
     }
     if !can_write(&state.music_dir).await {
         return Ok(None);
     }
-    let update = apply_audio_update(
-        path,
-        &state.data_dir.join(".cache"),
+    let updated = publish_track_edit(
+        state,
+        registered,
         AudioUpdate {
             title: (title != track.title).then_some(title.as_str()),
             artist: (artist != track.artist).then_some(artist.as_str()),
@@ -372,68 +462,50 @@ pub(super) async fn normalize_existing_track(
             standardize_tags: false,
             update_mtime: true,
         },
+        None,
     )
     .await?;
-    let path = update.path;
-    let snapshot = file_snapshot(&path).await?;
-    let old_id = track.id.clone();
-    registered.id = snapshot.content_hash;
-    registered.title = title;
-    registered.artist = artist;
-    registered.file_path = path.to_string_lossy().into_owned();
-    registered.updated_at = snapshot.mtime;
-    registered.inode = inode(&snapshot.meta);
-    registered.file_signature = Some(snapshot.file_signature);
-    if registered.has_cover && registered.id != old_id {
-        let cover = extract_cover(&path, &state.covers_dir, &registered.id)
-            .await
-            .unwrap_or_default();
-        registered.has_cover = cover.is_some();
-        registered.cover_thumbhash = cover.and_then(|cover| cover.thumbhash);
-    }
-    registered.tags = db::save_track(state, &old_id, &registered, None).await?;
-    if old_id != registered.id {
-        delete_track_derived_files(state, &old_id).await;
-    }
-    Ok(Some((
-        registered.into(),
-        path.to_string_lossy().into_owned(),
-    )))
+    Ok(updated.map(|track| {
+        let path = track.file_path.clone();
+        (track.into(), path)
+    }))
 }
 
-fn normalized_artist_filename(path: &Path, artist: &str, title: &str) -> Result<Option<PathBuf>> {
-    let Some((current_artist, current_title)) = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .and_then(|stem| stem.split_once(" - "))
-    else {
+async fn available_target(
+    state: &AppState,
+    target: Option<PathBuf>,
+    existing_id: Option<&str>,
+) -> Result<Option<PathBuf>> {
+    let Some(path) = target else {
         return Ok(None);
     };
-    let Some(target) = generated_filename_path(path, artist, title)? else {
+    if fs::try_exists(&path).await?
+        || db::registered_track_id(state, &path)
+            .await?
+            .is_some_and(|id| Some(id.as_str()) != existing_id)
+    {
         return Ok(None);
-    };
-    let Some((target_artist, target_title)) = target
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .and_then(|stem| stem.split_once(" - "))
-    else {
-        return Ok(None);
-    };
-    Ok(
-        (normalize_text(current_title) == normalize_text(target_title)
-            && parse_artists(current_artist) == parse_artists(target_artist))
-        .then_some(target),
-    )
+    }
+    Ok(Some(path))
 }
 
-fn generated_filename_path(path: &Path, artist: &str, title: &str) -> Result<Option<PathBuf>> {
-    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
-        return Ok(None);
-    };
-    let filename = generate_filename(artist, title, ext)?;
-    let target = path
-        .parent()
-        .unwrap_or_else(|| Path::new(""))
-        .join(filename);
-    Ok((target != path).then_some(target))
+fn normalized_artist_filename(path: &Path, artist: &str, title: &str) -> Option<PathBuf> {
+    let (current_artist, current_title) = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .and_then(|stem| stem.split_once(" - "))?;
+    let target = generated_filename_path(path, artist, title)?;
+    let (target_artist, target_title) = target
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .and_then(|stem| stem.split_once(" - "))?;
+    (normalize_text(current_title) == normalize_text(target_title)
+        && parse_artists(current_artist) == parse_artists(target_artist))
+    .then_some(target)
+}
+
+fn generated_filename_path(path: &Path, artist: &str, title: &str) -> Option<PathBuf> {
+    let filename = generate_filename(artist, title, path.extension()?.to_str()?).ok()?;
+    let target = path.with_file_name(filename);
+    (target != path).then_some(target)
 }

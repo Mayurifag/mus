@@ -43,6 +43,40 @@ fn copy_command(source: &std::path::Path, work: &std::path::Path) -> Command {
 }
 
 #[tokio::test]
+async fn multiple_download_outputs_are_rejected_before_publication() {
+    let tmp = TempDir::new().unwrap();
+    let state = crate::test_support::test_state(
+        tmp.path().join("data"),
+        rusqlite::Connection::open_in_memory().unwrap(),
+    );
+    let work = tmp.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let first = tmp.path().join("first.mp3");
+    let second = tmp.path().join("second.mp3");
+    test_mp3(&first, "First");
+    fs::copy(&first, &second).unwrap();
+    let mut command = Command::new("cp");
+    command.arg(first).arg(second).arg(&work);
+    let result = run_download_inner(
+        &state,
+        command,
+        DownloadOptions {
+            naming: DownloadNaming::Custom {
+                title: "Chosen song".into(),
+                artist: "Artist".into(),
+            },
+            ..DownloadOptions::default()
+        },
+        &work,
+    )
+    .await;
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "Expected a single downloaded track");
+    assert!(fs::read_dir(&state.music_dir).unwrap().next().is_none());
+    assert!(crate::db::list_tracks(&state).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn download_preserves_acoustic_marker_in_file_and_library() {
     use id3::TagLike;
 
@@ -143,7 +177,8 @@ async fn confirmed_download_categories_follow_the_registered_rename() {
     let work = tmp.path().join("work");
     fs::create_dir(&work).unwrap();
     test_mp3(&source, "Song (cover)");
-    let path = run_download_inner(
+    let scan = state.mutation_lock("scanner".into()).await;
+    let download = run_download_inner(
         &state,
         copy_command(&source, &work),
         DownloadOptions {
@@ -151,9 +186,21 @@ async fn confirmed_download_categories_follow_the_registered_rename() {
             ..DownloadOptions::default()
         },
         &work,
-    )
-    .await
-    .unwrap();
+    );
+    let finish_scan = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.mutation_locks.lock().await["scanner"].strong_count() < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(work.join("download.mp3").is_file());
+        assert!(fs::read_dir(&state.music_dir).unwrap().next().is_none());
+        drop(scan);
+    };
+    let (path, ()) = tokio::join!(download, finish_scan);
+    let path = path.unwrap();
     assert_eq!(path.file_name().unwrap(), "Artist - Song (cover).mp3");
     let track = crate::db::list_tracks(&state).await.unwrap().pop().unwrap();
     assert!(

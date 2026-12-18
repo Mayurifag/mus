@@ -5,6 +5,7 @@
   } from "$lib/stores/trackStore";
   import { selectArtistFilter } from "$lib/utils/artistFilterNavigation";
   import { parseArtists } from "$lib/utils/formatters";
+  import { artistName as canonicalArtist } from "$lib/artistAliases";
 
   let {
     artist,
@@ -15,25 +16,18 @@
   } = $props();
 
   const artists = $derived([...new Set(parseArtists(artist))]);
-
-  function selectArtist(event: MouseEvent, artistName: string) {
-    event.stopPropagation();
-    selectArtistFilter(artistName);
-  }
 </script>
 
 {#if artists.length > 0}
   {#each artists as artistName, index (artistName)}
-    {#if $selectedArtistStore !== artistName && ($artistCountsStore[artistName] ?? 0) > 1}
+    {@const canonical = canonicalArtist(artistName)}
+    {#if $selectedArtistStore !== canonical && ($artistCountsStore[canonical] ?? 0) > 1}
       <button
         type="button"
-        class="hover:text-accent focus-visible:ring-accent cursor-pointer rounded-sm underline-offset-2 transition-colors hover:underline focus-visible:ring-1 focus-visible:outline-none {className}"
+        class="hover:text-accent focus-visible:ring-accent relative max-w-full cursor-pointer truncate rounded-sm align-bottom underline-offset-2 transition-colors hover:underline focus-visible:ring-1 focus-visible:outline-none {className}"
         title="Show {artistName} songs"
         aria-label="Show {artistName} songs"
-        onclick={(event) => selectArtist(event, artistName)}
-        onmousedown={(event) => event.stopPropagation()}
-        onmouseup={(event) => event.stopPropagation()}
-        onkeydown={(event) => event.stopPropagation()}
+        onclick={() => selectArtistFilter(canonical)}
       >
         {artistName}
       </button>

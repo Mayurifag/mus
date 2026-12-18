@@ -3,6 +3,7 @@
   import type { Snippet } from "svelte";
   import type { Track } from "$lib/types";
   import { trackStore } from "$lib/stores/trackStore";
+  import { focusResult, searchText } from "$lib/trackSearch";
   import { audioServiceStore } from "$lib/stores/audioServiceStore";
   import { permissionsStore } from "$lib/stores/permissionsStore";
   import PlayerFooter from "$lib/components/layout/PlayerFooter.svelte";
@@ -11,7 +12,6 @@
   import { fetchTracks } from "$lib/services/trackClient";
   import { fetchPermissions } from "$lib/services/systemClient";
   import { fetchPlayerState } from "$lib/services/playerClient";
-  import { closeTrackUpdateEvents } from "$lib/services/trackEventsClient";
   import { initEventHandlerService } from "$lib/services/eventHandlerService";
   import { AudioService } from "$lib/services/AudioService";
   import {
@@ -35,24 +35,23 @@
   let audio: HTMLAudioElement;
   let streamPreloader = $state<StreamPreloadService | undefined>(undefined);
   let sheetOpen = $state(false);
+  let focusResults = false;
   let isPlaying = $state(false);
+  let canSaveOnHide = false;
   let lastCurrentTrack: Track | null = null;
   let lastPlayRequestId = 0;
 
   function initializeAudioService(): AudioService {
     const audioService = new AudioService(audio);
+    lastPlayRequestId = $trackStore.playRequestId;
     streamPreloader = new StreamPreloadService();
     audioServiceStore.set(audioService);
     return audioService;
   }
 
-  function setupEventListeners() {
-    initEventHandlerService();
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-  }
-
   onMount(() => {
     let mounted = true;
+    let closeEvents: (() => void) | undefined;
     void fetchPermissions().then((permissions) => {
       if (mounted) permissionsStore.set(permissions);
     });
@@ -62,6 +61,7 @@
         if (!mounted) return;
         trackStore.setTracks(tracks);
         const audioService = initializeAudioService();
+        if (!playerState) return;
         const restoredTrackId = restorePlayerState(
           audioService,
           tracks,
@@ -69,23 +69,29 @@
         );
         lastCurrentTrack =
           tracks.find((track) => track.id === restoredTrackId) ?? null;
-        setupEventListeners();
+        canSaveOnHide = true;
       })
       .catch((error) => {
         if (!mounted) return;
         console.error("Failed to load initial app data", error);
         trackStore.setTracks([]);
         initializeAudioService();
-        setupEventListeners();
+      })
+      .finally(() => {
+        if (!mounted) return;
+        closeEvents = initEventHandlerService();
+        document.addEventListener("visibilitychange", handleVisibilityChange);
       });
 
     return () => {
       mounted = false;
+      closeEvents?.();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   });
 
   onDestroy(() => {
-    closeTrackUpdateEvents();
+    searchText.set("");
 
     const audioService = $audioServiceStore;
     if (audioService) {
@@ -94,12 +100,15 @@
     }
 
     streamPreloader?.destroy();
-    document.removeEventListener("visibilitychange", handleVisibilityChange);
   });
 
   function handleVisibilityChange() {
     const audioService = $audioServiceStore;
-    if (document.visibilityState === "hidden" && audioService) {
+    if (
+      canSaveOnHide &&
+      document.visibilityState === "hidden" &&
+      audioService
+    ) {
       savePlayerState(
         audioService,
         $trackStore.currentTrack,
@@ -114,6 +123,7 @@
 
     let wasPlaying = false;
     return audioService.isPlayingStore.subscribe((value) => {
+      if (value) canSaveOnHide = true;
       if (wasPlaying && !value) {
         savePlayerState(
           audioService,
@@ -129,20 +139,23 @@
 
   $effect(() => {
     const audioService = $audioServiceStore;
-    if (audioService && $trackStore.currentTrack !== lastCurrentTrack) {
-      const shouldAutoPlay =
-        isPlaying || $trackStore.playRequestId !== lastPlayRequestId;
-      audioService.updateAudioSource($trackStore.currentTrack, shouldAutoPlay);
-      if (shouldAutoPlay) {
-        savePlayerState(
-          audioService,
-          $trackStore.currentTrack,
-          $trackStore.is_shuffle,
-        );
-      }
-      lastCurrentTrack = $trackStore.currentTrack;
-      lastPlayRequestId = $trackStore.playRequestId;
+    if (!audioService) return;
+    const { currentTrack, playRequestId, is_shuffle } = $trackStore;
+    const requested = playRequestId !== lastPlayRequestId;
+    if (currentTrack === lastCurrentTrack && !requested) return;
+    const shouldAutoPlay = isPlaying || requested;
+    const replay =
+      requested && currentTrack && currentTrack.id === lastCurrentTrack?.id;
+    if (currentTrack !== lastCurrentTrack) {
+      audioService.updateAudioSource(currentTrack, shouldAutoPlay);
     }
+    if (replay) {
+      audioService.setTime(0);
+      audioService.play();
+    }
+    if (shouldAutoPlay) savePlayerState(audioService, currentTrack, is_shuffle);
+    lastCurrentTrack = currentTrack;
+    lastPlayRequestId = playRequestId;
   });
 
   function updateStreamPreload(canStart: boolean) {
@@ -246,9 +259,20 @@
     />
     <Sheet.Content
       aria-label="Library menu"
-      class="bg-background fixed inset-y-0 right-0 z-50 h-full w-64 gap-4 border-l px-6 py-4 shadow-lg sm:max-w-sm"
+      onCloseAutoFocus={(event) => {
+        if (!focusResults) return;
+        focusResults = false;
+        event.preventDefault();
+        focusResult();
+      }}
+      class="bg-background fixed inset-y-0 right-0 z-50 h-full w-64 border-l pt-(--safe-area-inset-top) pb-(--safe-area-inset-bottom) shadow-lg"
     >
-      <RightSidebar />
+      <RightSidebar
+        onShowResults={() => {
+          focusResults = true;
+          sheetOpen = false;
+        }}
+      />
     </Sheet.Content>
   </Sheet.Portal>
 

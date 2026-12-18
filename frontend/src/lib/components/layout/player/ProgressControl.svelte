@@ -6,7 +6,6 @@
 
   let {
     audioService,
-    progressValue = $bindable(0),
     currentTime,
     duration,
     bufferedRanges,
@@ -14,17 +13,12 @@
     wrapperClass,
   }: {
     audioService?: AudioService;
-    progressValue: number;
     currentTime: number;
     duration: number;
     bufferedRanges: TimeRange[];
     disabled: boolean;
     wrapperClass: string;
   } = $props();
-
-  function handleProgressCommit(): void {
-    audioService?.endSeeking(progressValue);
-  }
 </script>
 
 <div class="flex w-full items-center space-x-2 {wrapperClass}">
@@ -32,10 +26,13 @@
     {formatDuration(currentTime)}
   </span>
   <Slider
-    bind:value={progressValue}
-    onValueCommit={handleProgressCommit}
-    onpointerdown={() => audioService?.startSeeking()}
-    onValueChange={(v: number[]) => audioService?.seek(v[0])}
+    label="Playback position"
+    value={currentTime}
+    onValueCommit={(value) => audioService?.endSeeking(value)}
+    onpointerdown={(event) => {
+      if (event.button === 0) audioService?.startSeeking();
+    }}
+    onValueChange={(value) => audioService?.seek(value)}
     max={duration || 100}
     step={1}
     class="flex-1 cursor-pointer"

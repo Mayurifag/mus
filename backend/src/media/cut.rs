@@ -14,11 +14,11 @@ pub struct CutSource {
     pub codec: String,
 }
 
-/// Reads the first audio stream's codec and finite positive format duration.
+/// Reads the sole audio stream's codec and finite positive format duration.
 ///
 /// # Errors
 /// Returns errors for unavailable tools, timeout, malformed probe data, missing
-/// audio streams, or unavailable duration. See the [media example](crate::media).
+/// or multiple audio streams, or unavailable duration. See the [media example](crate::media).
 ///
 /// # Panics
 /// Panics if polled without a Tokio runtime with I/O and time enabled.
@@ -29,7 +29,7 @@ pub async fn read_cut_source(path: &Path) -> Result<CutSource> {
             "-v",
             "error",
             "-select_streams",
-            "a:0",
+            "a",
             "-show_entries",
             "format=duration:stream=codec_name",
             "-of",
@@ -46,6 +46,9 @@ pub async fn read_cut_source(path: &Path) -> Result<CutSource> {
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
         .ok_or_else(|| anyhow!("Audio duration is unavailable"))?;
+    if data["streams"].get(1).is_some() {
+        return Err(anyhow!("Cannot cut a file with multiple audio streams"));
+    }
     let codec = data["streams"][0]["codec_name"]
         .as_str()
         .ok_or_else(|| anyhow!("No audio stream found"))?

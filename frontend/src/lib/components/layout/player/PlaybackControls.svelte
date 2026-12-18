@@ -41,45 +41,52 @@
   }
 </script>
 
-<Button
-  variant="ghost"
-  size="icon"
-  class="icon-glow-effect {buttonClass} {$trackStore.is_shuffle
-    ? 'bg-accent/10'
-    : ''}"
-  onclick={() => trackStore.toggleShuffle()}
-  aria-label="Toggle Shuffle"
-  aria-pressed={$trackStore.is_shuffle}
->
-  <Shuffle
-    class={iconClass}
-    color={$trackStore.is_shuffle ? "hsl(var(--accent))" : "currentColor"}
-  />
-</Button>
-
-{#if repeatSecond}
+{#snippet repeatButton()}
   <Button
     variant="ghost"
     size="icon"
     class="icon-glow-effect {buttonClass} {isRepeat ? 'bg-accent/10' : ''}"
     onclick={() => audioService?.toggleRepeat()}
     aria-label="Toggle Repeat"
+    aria-keyshortcuts="R"
+    title="Toggle repeat (R)"
     aria-pressed={isRepeat}
   >
     {#if isRepeat}
-      <Repeat1 class={iconClass} color="hsl(var(--accent))" />
+      <Repeat1 class="text-accent {iconClass}" />
     {:else}
       <Repeat class={iconClass} color="currentColor" />
     {/if}
   </Button>
+{/snippet}
+
+<Button
+  variant="ghost"
+  size="icon"
+  class="icon-glow-effect {buttonClass} {$trackStore.is_shuffle
+    ? 'bg-accent/10'
+    : ''}"
+  onclick={trackStore.toggleShuffle}
+  aria-label="Toggle Shuffle"
+  aria-keyshortcuts="S"
+  title="Toggle library shuffle (S)"
+  aria-pressed={$trackStore.is_shuffle}
+>
+  <Shuffle class="{iconClass} {$trackStore.is_shuffle ? 'text-accent' : ''}" />
+</Button>
+
+{#if repeatSecond}
+  {@render repeatButton()}
 {/if}
 
 <Button
   variant="ghost"
   size="icon"
   class="icon-glow-effect {buttonClass}"
-  onclick={() => trackStore.previousTrack()}
+  onclick={() => trackStore.previousTrack(isPlaying)}
   aria-label="Previous Track"
+  aria-keyshortcuts="ArrowLeft"
+  title="Previous track (←)"
   disabled={!$trackStore.currentTrack}
 >
   <SkipBack class={iconClass} />
@@ -91,6 +98,8 @@
   class="icon-glow-effect {playButtonClass}"
   onclick={togglePlay}
   aria-label={isPlaying ? "Pause" : "Play"}
+  aria-keyshortcuts="Space K"
+  title="Play or pause (Space / K)"
   disabled={!$trackStore.currentTrack}
 >
   {#if isPlaying}
@@ -104,26 +113,15 @@
   variant="ghost"
   size="icon"
   class="icon-glow-effect {buttonClass}"
-  onclick={() => trackStore.nextTrack()}
+  onclick={() => trackStore.nextTrack(isPlaying)}
   aria-label="Next Track"
-  disabled={!$trackStore.currentTrack}
+  aria-keyshortcuts="ArrowRight"
+  title="Next track (→)"
+  disabled={!$trackStore.currentTrack && !$trackStore.queue.length}
 >
   <SkipForward class={iconClass} />
 </Button>
 
 {#if !repeatSecond}
-  <Button
-    variant="ghost"
-    size="icon"
-    class="icon-glow-effect {buttonClass} {isRepeat ? 'bg-accent/10' : ''}"
-    onclick={() => audioService?.toggleRepeat()}
-    aria-label="Toggle Repeat"
-    aria-pressed={isRepeat}
-  >
-    {#if isRepeat}
-      <Repeat1 class={iconClass} color="hsl(var(--accent))" />
-    {:else}
-      <Repeat class={iconClass} color="currentColor" />
-    {/if}
-  </Button>
+  {@render repeatButton()}
 {/if}

@@ -159,20 +159,73 @@ describe("editing track metadata", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
-  it("keeps inputs available after saving fails", async () => {
+  it("offers literal library credits instead of artist filter aliases", async () => {
+    trackStore.setTracks([{ ...track, artist: "Guest; t.A.T.u.; t.A.T.u." }]);
+    try {
+      render(TrackMetadataModal, {
+        props: { open: true, suggestedTitle: "Song", suggestedArtist: "Tatu" },
+      });
+      const artist = await screen.findByPlaceholderText(
+        "Primary artist (required)",
+      );
+      await fireEvent.click(
+        screen.getByRole("button", { name: "t.A.T.u. (1)" }),
+      );
+      expect(artist).toHaveValue("t.A.T.u.");
+      await fireEvent.input(artist, { target: { value: "Тат" } });
+      expect(
+        screen.queryByRole("button", { name: "Тату (1)" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      trackStore.reset();
+    }
+  });
+
+  it("locks metadata during a save and restores edits on failure", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(apiClient.updateTrack).mockRejectedValueOnce(
-      new Error("Read-only music directory"),
-    );
+    const save = Promise.withResolvers<{ status: "queued" }>();
+    vi.mocked(apiClient.updateTrack).mockReturnValueOnce(save.promise);
     render(TrackMetadataModal, { props: { open: true, track } });
     await fireEvent.input(await screen.findByLabelText("Title"), {
       target: { value: "Keep my edits?" },
     });
+    const controls = [
+      screen.getByLabelText("Title"),
+      screen.getByPlaceholderText("Primary artist (required)"),
+      screen.getByRole("button", { name: "Add artist" }),
+      screen.getByTitle("Find artwork"),
+      screen.getByRole("checkbox", { name: "Rename file to match title" }),
+      screen.getByRole("checkbox", { name: "Cover" }),
+    ];
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    for (const control of controls) expect(control).toBeDisabled();
+    save.reject(new Error("Read-only music directory"));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
     );
+    for (const control of controls) expect(control).toBeEnabled();
     expect(screen.getByLabelText("Title")).toHaveValue("Keep my edits?");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("does not close a second editor when a dismissed save finishes", async () => {
+    const save = Promise.withResolvers<{ status: "queued" }>();
+    const queued = vi.spyOn(toast, "info").mockReturnValue("toast");
+    vi.mocked(apiClient.updateTrack).mockReturnValueOnce(save.promise);
+    const onClose = vi.fn();
+    const { unmount } = render(TrackMetadataModal, {
+      props: { open: true, track, onClose },
+    });
+    await fireEvent.input(await screen.findByLabelText("Title"), {
+      target: { value: "New title" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(apiClient.updateTrack).toHaveBeenCalledOnce();
+    await fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    unmount();
+    save.resolve({ status: "queued" });
+    await waitFor(() => expect(queued).toHaveBeenCalledOnce());
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

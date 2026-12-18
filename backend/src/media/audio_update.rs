@@ -11,11 +11,13 @@ use tokio::process::Command;
 use crate::models::AudioCut;
 use crate::{
     audio_names::{normalize_artists, normalize_text},
+    files::{file_content_hash, verify_audio_source},
     process::run_command_status,
 };
 
-use super::files::{allocate_path, move_path_and_touch, publish_updated_file};
+use super::files::{PublishedFile, allocate_path, publish_file};
 use super::id3_tags::{needs_standardization, rewrite_to_temp, supports_id3};
+use super::{metadata::whole_seconds, read_cut_source};
 
 mod cut;
 use cut::cut_audio_to_temp;
@@ -54,37 +56,68 @@ pub(crate) struct PreparedAudioUpdate<'a> {
     cache_dir: &'a Path,
     modified: Option<SystemTime>,
     staged: Option<TempPath>,
+    pub(crate) cut_duration: Option<i64>,
 }
 
 impl PreparedAudioUpdate<'_> {
-    pub(crate) fn staged_path(&self) -> Option<&Path> {
-        self.staged.as_deref()
+    pub(crate) async fn staged_hash(&self) -> Result<Option<String>> {
+        let Some(staged) = &self.staged else {
+            return Ok(None);
+        };
+        let path = staged.to_path_buf();
+        let hash = tokio::task::spawn_blocking(move || file_content_hash(&path)).await??;
+        Ok(Some(hash))
     }
 
-    pub(crate) async fn publish(self) -> Result<AudioUpdateResult> {
+    pub(crate) async fn publish(
+        self,
+        inode: Option<i64>,
+        signature: Option<&str>,
+    ) -> Result<AudioUpdateResult> {
         let path = self.destination.to_path_buf();
         let content_changed = self.staged.is_some();
         let changed = content_changed || self.original != self.destination;
         if changed {
-            let original = self.original.to_path_buf();
-            let destination = path.clone();
-            let cache_dir = self.cache_dir.to_path_buf();
-            let modified = self.modified;
-            let staged = self.staged;
-            tokio::task::spawn_blocking(move || {
-                if let Some(staged) = staged {
-                    publish_updated_file(&staged, &original, &destination, modified, &cache_dir)
-                } else {
-                    move_path_and_touch(&original, &destination, modified)
-                }
-            })
-            .await??;
+            self.publish_for_edit(inode, signature, None)
+                .await?
+                .commit();
+        } else if signature.is_some() || inode.is_some() {
+            verify_audio_source(&tokio::fs::metadata(&path).await?, inode, signature)?;
         }
         Ok(AudioUpdateResult {
             path,
             changed,
             content_changed,
         })
+    }
+
+    pub(crate) async fn publish_for_edit(
+        self,
+        inode: Option<i64>,
+        signature: Option<&str>,
+        expected_hash: Option<&str>,
+    ) -> Result<PublishedFile> {
+        let signature = signature.map(str::to_owned);
+        let expected_hash = expected_hash.map(str::to_owned);
+        let original = self.original.to_path_buf();
+        let destination = self.destination.to_path_buf();
+        let cache_dir = self.cache_dir.to_path_buf();
+        let modified = self.modified;
+        let staged = self.staged;
+        tokio::task::spawn_blocking(move || {
+            let metadata = std::fs::metadata(&original)?;
+            verify_audio_source(&metadata, inode, signature.as_deref())?;
+            publish_file(
+                staged.as_deref(),
+                &original,
+                &destination,
+                modified,
+                &cache_dir,
+                metadata,
+                expected_hash,
+            )
+        })
+        .await?
     }
 }
 
@@ -127,7 +160,7 @@ pub async fn apply_audio_update(
 ) -> Result<AudioUpdateResult> {
     prepare_audio_update(path, cache_dir, update)
         .await?
-        .publish()
+        .publish(None, None)
         .await
 }
 
@@ -179,12 +212,19 @@ pub(crate) async fn prepare_audio_update<'a>(
     } else {
         None
     };
+    let cut_duration = if let (Some(_), Some(staged)) = (update.remove_section, &staged) {
+        let output = read_cut_source(staged).await?;
+        Some(whole_seconds(output.duration).ok_or_else(|| anyhow!("Invalid cut duration"))?)
+    } else {
+        None
+    };
     Ok(PreparedAudioUpdate {
         original: path,
         destination,
         cache_dir,
         modified,
         staged,
+        cut_duration,
     })
 }
 
@@ -359,7 +399,7 @@ async fn staging_file(dir: &Path, kind: &'static str, path: &Path) -> Result<Tem
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::publish_updated_file;
+    use crate::media::files::publish_updated_file;
     use std::{fs, io, path::PathBuf};
     use tempfile::TempDir;
 

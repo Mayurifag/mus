@@ -34,6 +34,22 @@ const initialState: DownloadStoreState = {
 
 function createDownloadStore() {
   const { subscribe, set, update } = writable<DownloadStoreState>(initialState);
+  let pending: { draft: DownloadStoreState; reconnected: boolean } | null =
+    null;
+
+  function jobEvent(
+    state: "downloading" | "completed" | "failed",
+    error: string | null = null,
+  ) {
+    update((current) => {
+      if (
+        current.state === "fetching_metadata" ||
+        (current.state === "awaiting_review" && !pending)
+      )
+        return current;
+      return { ...current, state, error };
+    });
+  }
 
   return {
     subscribe,
@@ -67,20 +83,36 @@ function createDownloadStore() {
         duration,
         tags: tags ?? [],
       })),
-    startDownload: () =>
-      update((state) => ({
-        ...state,
-        state: "downloading",
-        error: null,
-      })),
-    confirm: (url: string) =>
-      update((state) => ({ ...state, confirmation: { url } })),
-    setCompleted: () =>
-      update((state) => ({
-        ...state,
-        state: "completed",
-        error: null,
-      })),
+    beginConfirmation: (draft: DownloadStoreState) => {
+      pending = { draft, reconnected: false };
+    },
+    cancelConfirmation: (open: boolean) => {
+      if (pending) set(open ? pending.draft : initialState);
+      pending = null;
+    },
+    confirm: (url: string) => {
+      const reconnected = pending?.reconnected;
+      pending = null;
+      update((current) => ({
+        ...current,
+        state:
+          current.state === "awaiting_review"
+            ? reconnected
+              ? "idle"
+              : "downloading"
+            : current.state,
+        confirmation: { url },
+      }));
+    },
+    onConnect: () => {
+      if (pending) pending.reconnected = true;
+      update((current) =>
+        current.state === "downloading" ? initialState : current,
+      );
+    },
+    startDownload: () => jobEvent("downloading"),
+    setCompleted: () => jobEvent("completed"),
+    downloadFailed: (error: string) => jobEvent("failed", error),
     setFailed: (error: string) =>
       update((state) => ({
         ...state,

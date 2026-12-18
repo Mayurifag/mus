@@ -477,6 +477,10 @@ fn metadata_extraction_and_download_flags_keep_quality_and_required_features() {
     );
     assert!(args.contains(&"--skip-download"));
     assert!(args.contains(&"--no-check-formats"));
+    assert!(
+        args.windows(2)
+            .any(|args| args == ["--playlist-items", "1"])
+    );
     assert_eq!(args[args.len() - 2], "--");
     for embed_thumbnail in [true, false] {
         let command = super::worker::download_command(
@@ -501,6 +505,11 @@ fn metadata_extraction_and_download_flags_keep_quality_and_required_features() {
         assert!(args.contains(&"--embed-chapters"));
         assert!(args.contains(&"--embed-metadata"));
         assert_eq!(args.contains(&"--embed-thumbnail"), embed_thumbnail);
+        assert!(
+            args.windows(2)
+                .any(|args| args == ["--playlist-items", "1"])
+        );
+        assert_eq!(args[args.len() - 2], "--");
     }
 }
 

@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::io;
 
 use axum::{
     Json,
@@ -14,13 +14,14 @@ use tower_http::services::ServeFile;
 
 use crate::{
     categories::category_display_name,
-    db::{self, delete_track_row, get_track},
+    db::{self, TrackSource, delete_track_row, get_track_source},
     derived::delete_track_derived_files,
     error::AppError,
     events::broadcast,
-    files::{can_write, is_hash_id},
+    files::{is_hash_id, verify_audio_source},
     media::{CutPreview, preview_cut, read_cut_source, validate_cut},
     models::{AudioCut, TrackDto},
+    scanner::can_write_music,
     state::AppState,
 };
 
@@ -28,6 +29,7 @@ mod failed;
 mod update;
 mod update_plan;
 pub use failed::{get_errored_tracks, requeue_track};
+pub(crate) use update::publish_track_edit;
 pub use update::update_track;
 
 #[derive(Deserialize)]
@@ -97,14 +99,8 @@ pub async fn get_cut_info(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, AppError> {
-    get_track(&state, &id)
-        .await?
-        .ok_or_else(|| AppError::not_found("Track not found"))?;
-    let _guard = state.mutation_lock(format!("track:{id}")).await;
-    let track = get_track(&state, &id)
-        .await?
-        .ok_or_else(|| AppError::not_found("Track not found"))?;
-    let source = read_cut_source(Path::new(&track.file_path)).await?;
+    let (_guard, track) = locked_cut_source(&state, &id).await?;
+    let source = read_cut_source(&track.path).await?;
     Ok(Json(json!({"duration_seconds": source.duration})))
 }
 
@@ -120,14 +116,8 @@ pub async fn get_cut_preview(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<CutPreviewRequest>,
 ) -> Result<Response, AppError> {
-    get_track(&state, &id)
-        .await?
-        .ok_or_else(|| AppError::not_found("Track not found"))?;
-    let _guard = state.mutation_lock(format!("track:{id}")).await;
-    let track = get_track(&state, &id)
-        .await?
-        .ok_or_else(|| AppError::not_found("Track not found"))?;
-    let path = Path::new(&track.file_path);
+    let (_guard, track) = locked_cut_source(&state, &id).await?;
+    let path = &track.path;
     let source = read_cut_source(path).await?;
     validate_cut(request.remove_section, source.duration)
         .map_err(|error| AppError::bad_request(&error.to_string()))?;
@@ -152,22 +142,50 @@ pub async fn get_cut_preview(
         .into_response())
 }
 
+async fn locked_cut_source(
+    state: &AppState,
+    id: &str,
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, TrackSource), AppError> {
+    let missing = || AppError::not_found("Track not found");
+    get_track_source(state, id).await?.ok_or_else(missing)?;
+    let guard = state.mutation_lock(format!("track:{id}")).await;
+    let track = get_track_source(state, id).await?.ok_or_else(missing)?;
+    verify_audio_source(
+        &fs::metadata(&track.path).await?,
+        track.inode,
+        track.file_signature.as_deref(),
+    )?;
+    Ok((guard, track))
+}
+
 pub async fn delete_track(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, AppError> {
-    if !can_write(&state.music_dir).await {
-        return Err(AppError::forbidden("Music directory is read-only"));
-    }
     let _guard = state.mutation_lock(format!("track:{id}")).await;
-    let track = get_track(&state, &id)
+    if !can_write_music(&state).await {
+        return Err(AppError::forbidden(
+            "Music directory is read-only or unavailable",
+        ));
+    }
+    let track = get_track_source(&state, &id)
         .await?
         .ok_or_else(|| AppError::not_found("Track not found; refresh and try again"))?;
-    match fs::remove_file(&track.file_path).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+        let metadata = match std::fs::metadata(&track.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        verify_audio_source(&metadata, track.inode, track.file_signature.as_deref())?;
+        match std::fs::remove_file(track.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     delete_track_row(&state, &id).await?;
     delete_track_derived_files(&state, &id).await;
     tracing::info!(track_id = id, "track deleted");

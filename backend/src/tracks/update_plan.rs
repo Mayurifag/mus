@@ -48,7 +48,7 @@ impl UpdatePlan {
                 })
                 .await
                 .map_err(anyhow::Error::from)??;
-                if conflict {
+                if conflict || db::registered_track_id(state, &path).await?.is_some() {
                     return Err(AppError::conflict("A file with this name already exists"));
                 }
             }

@@ -869,6 +869,65 @@ async fn cut_supported_formats_preserves_tags_cover_and_wav_bit_depth() {
 }
 
 #[tokio::test]
+async fn cutting_does_not_discard_a_second_audio_stream() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("two-streams.m4a");
+    run(Command::new("ffmpeg")
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=2"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=880:duration=2"])
+        .args(["-map", "0:a", "-map", "1:a", "-c:a", "aac"])
+        .arg(&path));
+    let original = fs::read(&path).unwrap();
+    assert_eq!(probe(&path)["streams"].as_array().unwrap().len(), 2);
+    let error = apply_audio_update(
+        &path,
+        &tmp.path().join("cache"),
+        cut_update(AudioCut {
+            start_seconds: 0.5,
+            end_seconds: 1.0,
+        }),
+    )
+    .await
+    .err()
+    .expect("cut must preserve both streams or fail");
+    assert!(
+        error.to_string().contains("multiple audio streams"),
+        "{error:#}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[tokio::test]
+async fn cut_decoder_error_keeps_the_source_and_discards_partial_output() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("damaged.flac");
+    run(Command::new("ffmpeg")
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4"])
+        .args(["-c:a", "flac"])
+        .arg(&path));
+    let mut damaged = fs::read(&path).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle..middle + 1500].fill(0);
+    fs::write(&path, &damaged).unwrap();
+    let source = read_cut_source(&path).await.unwrap();
+    let cache = tmp.path().join("cache");
+    let error = apply_audio_update(
+        &path,
+        &cache,
+        cut_update(AudioCut {
+            start_seconds: 3.0,
+            end_seconds: source.duration,
+        }),
+    )
+    .await
+    .err()
+    .expect("partial decoding must not replace the original");
+    assert_eq!(error.to_string(), "ffmpeg failed to cut audio");
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+    assert!(fs::read_dir(cache).unwrap().next().is_none());
+}
+
+#[tokio::test]
 async fn invalid_cuts_leave_the_original_unchanged() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("song.wav");

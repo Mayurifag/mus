@@ -164,7 +164,7 @@ describe("API clients", () => {
       });
     });
 
-    it("returns default state when fetch fails with other error", async () => {
+    it("distinguishes a server error from missing player state", async () => {
       console.error = vi.fn();
       const mockResponse = {
         ok: false,
@@ -181,18 +181,10 @@ describe("API clients", () => {
         expect.stringContaining("fetchPlayerState"),
         expect.any(Error),
       );
-      expect(result).toEqual({
-        current_track_id: null,
-        progress_seconds: 0.0,
-        volume_level: 1.0,
-        is_muted: false,
-        is_playing: false,
-        is_shuffle: false,
-        is_repeat: false,
-      });
+      expect(result).toBeNull();
     });
 
-    it("returns default state when network error occurs", async () => {
+    it("distinguishes a network error from missing player state", async () => {
       console.error = vi.fn();
       vi.mocked(globalThis.fetch).mockRejectedValue(new Error("Network error"));
 
@@ -203,15 +195,7 @@ describe("API clients", () => {
         expect.stringContaining("fetchPlayerState"),
         expect.any(Error),
       );
-      expect(result).toEqual({
-        current_track_id: null,
-        progress_seconds: 0.0,
-        volume_level: 1.0,
-        is_muted: false,
-        is_playing: false,
-        is_shuffle: false,
-        is_repeat: false,
-      });
+      expect(result).toBeNull();
     });
   });
 

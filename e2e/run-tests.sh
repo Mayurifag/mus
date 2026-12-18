@@ -5,7 +5,8 @@ set -e
 E2E_IMAGE_NAME="${E2E_IMAGE_NAME:-mus:e2e-test}"
 export E2E_CONTAINER_NAME="${E2E_CONTAINER_NAME:-mus-e2e-test}"
 E2E_HOST_PORT="4124"
-E2E_TIMEOUT=12
+export BASE_URL="http://127.0.0.1:$E2E_HOST_PORT"
+E2E_TIMEOUT=30
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:-headless}"
@@ -59,39 +60,27 @@ container_created=true
 docker start "$E2E_CONTAINER_NAME"
 
 echo "Waiting for application to be ready..."
-timeout=$E2E_TIMEOUT
+deadline=$((SECONDS + E2E_TIMEOUT))
 
-while [ $timeout -gt 0 ]; do
-  if ! docker ps -q -f name="$E2E_CONTAINER_NAME" | grep -q .; then
+while true; do
+  if [ "$(docker inspect --format='{{.State.Running}}' "$E2E_CONTAINER_NAME")" != true ]; then
     echo "Container stopped unexpectedly"
-    exit 1
-  fi
-
-  status=$(docker inspect --format="{{.State.Health.Status}}" "$E2E_CONTAINER_NAME" 2>/dev/null || echo "unknown")
-
-  if [ "$status" = "unhealthy" ]; then
-    echo "Container is unhealthy"
     docker logs "$E2E_CONTAINER_NAME"
     exit 1
   fi
 
-  if [ "$status" = "healthy" ]; then
-    health_response=$(curl -s http://localhost:$E2E_HOST_PORT/api/healthcheck.json 2>/dev/null || echo "")
-    if echo "$health_response" | grep -q '"status":"healthy"'; then
-      echo "Application ready"
-      break
-    fi
+  if curl -fs --max-time 2 "$BASE_URL/api/healthcheck.json" | grep -q '"status":"healthy"'; then
+    echo "Application ready"
+    break
   fi
 
+  if ((SECONDS >= deadline)); then
+    echo "Application failed to become ready within $E2E_TIMEOUT seconds"
+    docker logs "$E2E_CONTAINER_NAME"
+    exit 1
+  fi
   sleep 2
-  timeout=$((timeout - 2))
 done
-
-if [ $timeout -le 0 ]; then
-  echo "Application failed to become ready within $E2E_TIMEOUT seconds"
-  docker logs "$E2E_CONTAINER_NAME"
-  exit 1
-fi
 
 echo "Running E2E tests..."
 cd "$SCRIPT_DIR"

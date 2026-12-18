@@ -32,12 +32,34 @@ pub(super) fn ensure_inferred_category_tags(conn: &Connection) -> Result<()> {
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     for (track_id, title) in tracks {
-        for name in inferred_tag_names(&title) {
+        refresh_inferred_tags(conn, &track_id, None, &title)?;
+    }
+    Ok(())
+}
+
+pub(super) fn refresh_inferred_tags(
+    conn: &Connection,
+    track_id: &str,
+    previous_title: Option<&str>,
+    title: &str,
+) -> Result<()> {
+    let names = inferred_tag_names(title);
+    if let Some(previous) = previous_title.filter(|previous| *previous != title) {
+        for name in inferred_tag_names(previous) {
+            if names.contains(&name) {
+                continue;
+            }
             conn.execute(
-                "INSERT OR IGNORE INTO track_tag (track_id, tag_id) SELECT ?1, id FROM tag WHERE name = ?2",
+                "DELETE FROM track_tag WHERE track_id = ?1 AND tag_id = (SELECT id FROM tag WHERE name = ?2)",
                 params![track_id, name],
             )?;
         }
+    }
+    for name in names {
+        conn.execute(
+            "INSERT OR IGNORE INTO track_tag (track_id, tag_id) SELECT ?1, id FROM tag WHERE name = ?2",
+            params![track_id, name],
+        )?;
     }
     Ok(())
 }
@@ -58,22 +80,6 @@ pub async fn set_track_tags(
         Ok(tags)
     })
     .await
-}
-
-pub(super) fn add_inferred_track_tags(
-    conn: &Connection,
-    track_id: &str,
-    tag_names: &[String],
-) -> Result<()> {
-    for name in valid_tag_names(tag_names) {
-        conn.execute(
-            "INSERT OR IGNORE INTO track_tag (track_id, tag_id)
-             SELECT track.id, tag.id FROM track JOIN tag ON tag.name = ?2
-             WHERE track.id = ?1 AND track.tags_finalized = 0",
-            params![track_id, name],
-        )?;
-    }
-    Ok(())
 }
 
 /// Atomically finalizes categories if the track still has the stored publication path.

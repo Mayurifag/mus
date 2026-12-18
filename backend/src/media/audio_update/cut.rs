@@ -32,7 +32,7 @@ pub(super) async fn cut_audio_to_temp(
         .to_ascii_lowercase();
     let mut command = Command::new("ffmpeg");
     command
-        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        .args(["-v", "error", "-xerror", "-nostdin", "-y", "-i"])
         .arg(path);
     let id3 = supports_id3(path);
     let stream_cover = if id3 || ext == "ogg" {
@@ -135,6 +135,5 @@ pub(super) async fn cut_audio_to_temp(
     } else {
         tmp
     };
-    read_cut_source(&tmp).await?;
     Ok(tmp)
 }

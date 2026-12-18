@@ -45,6 +45,10 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) async fn publication_lock(&self, id: &str) -> OwnedMutexGuard<()> {
+        self.mutation_lock(format!("publish:{id}")).await
+    }
+
     /// Acquires an exclusive mutation lock for exactly this key.
     ///
     /// Keep the returned guard bound until the operation finishes. The registry

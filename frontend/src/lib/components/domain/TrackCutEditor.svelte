@@ -79,9 +79,13 @@
   }
 
   function changeSlider(values: number[]) {
-    if (values[0] === sliderValues[0] && values[1] === sliderValues[1]) return;
-    times.start = formatCutTime((values[0] / timelineSteps) * duration);
-    times.end = formatCutTime((values[1] / timelineSteps) * duration);
+    const [start, end] = sliderValues;
+    if (values[0] === start && values[1] === end) return;
+    const valid = rangeValid;
+    if (!valid || values[0] !== start)
+      times.start = formatCutTime((values[0] / timelineSteps) * duration);
+    if (!valid || values[1] !== end)
+      times.end = formatCutTime((values[1] / timelineSteps) * duration);
     resetCut();
   }
 

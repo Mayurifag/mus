@@ -86,6 +86,11 @@ const MIGRATIONS: &[M<'static>] = &[
     M::up("ALTER TABLE track ADD COLUMN tags_finalized BOOLEAN NOT NULL DEFAULT 0"),
     M::up("ALTER TABLE track DROP COLUMN content_hash"),
     M::up("ALTER TABLE track ADD COLUMN cover_thumbhash TEXT"),
+    M::up(
+        "CREATE TABLE IF NOT EXISTS music_root (
+            id INTEGER PRIMARY KEY CHECK (id = 1), identity TEXT NOT NULL
+        )",
+    ),
 ];
 
 /// Enables SQLite settings, applies migrations, seeds tags, and infers pending categories.

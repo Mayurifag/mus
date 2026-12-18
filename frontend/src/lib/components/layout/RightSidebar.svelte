@@ -8,8 +8,11 @@
 
   import AlertTriangle from "@lucide/svelte/icons/triangle-alert";
   import Play from "@lucide/svelte/icons/play";
+  import X from "@lucide/svelte/icons/x";
+  import { formatArtistsForDisplay } from "$lib/utils/formatters";
   import ErrorItem from "$lib/components/domain/ErrorItem.svelte";
   import DownloadManager from "$lib/components/domain/DownloadManager.svelte";
+  import LibrarySearch from "$lib/components/domain/LibrarySearch.svelte";
   import ArtistLinks from "$lib/components/domain/ArtistLinks.svelte";
   import type { Track } from "$lib/types";
   import {
@@ -23,12 +26,17 @@
   } from "$lib/services/systemClient";
   import { fetchErroredTracks } from "$lib/services/trackClient";
   import { trackUpdatesConnectionStatus } from "$lib/services/trackEventsClient";
-  import { categoryLabels, categoryNames } from "$lib/utils/categoryMarkers";
+  import {
+    categoryLabels,
+    categoryNames,
+    displayTrackTitle,
+  } from "$lib/utils/categoryMarkers";
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
   import { ytDlpVersionStore } from "$lib/stores/systemStore";
 
   const HISTORY_RADIUS = 5;
+  let { onShowResults }: { onShowResults?: () => void } = $props();
 
   let erroredTracks = $state<Track[]>([]);
   let systemInfo = $state<SystemInfo>({
@@ -76,7 +84,9 @@
   }
 
   const showTimeline = $derived(
-    $trackStore.is_shuffle && $trackStore.playHistory.length > 1,
+    $trackStore.is_shuffle &&
+      !$trackStore.searchShuffle &&
+      $trackStore.playHistory.length > 1,
   );
 
   const buildLabel = $derived.by(() => {
@@ -111,14 +121,6 @@
       .filter((category) => category.count > 0),
   );
 
-  function selectCategoryFilter(category: string) {
-    trackStore.setCategoryFilter(category);
-  }
-
-  function clearCategoryFilter() {
-    trackStore.clearCategoryFilter();
-  }
-
   const timelineStart = $derived(
     Math.max(0, $trackStore.historyPosition - HISTORY_RADIUS),
   );
@@ -138,9 +140,50 @@
 
 <div class="bg-card/50 flex h-full w-full flex-col backdrop-blur-sm">
   <div class="scrollbar-hidden flex-1 overflow-y-auto">
+    <LibrarySearch {onShowResults} />
     <div class="border-border/30 border-b p-4">
       <DownloadManager />
     </div>
+
+    {#if $trackStore.queue.length}
+      <section class="border-border/30 border-b p-4" aria-label="Queue">
+        <div class="mb-2 flex items-center justify-between">
+          <h4 class="text-sm font-semibold">
+            Up next ({$trackStore.queue.length})
+          </h4>
+          <button
+            type="button"
+            class="text-muted-foreground hover:text-foreground cursor-pointer text-xs"
+            onclick={trackStore.clearQueue}
+          >
+            Clear queue
+          </button>
+        </div>
+        <ol class="max-h-60 overflow-y-auto">
+          {#each $trackStore.queue as track, index (index)}
+            {@const title = displayTrackTitle(track)}
+            <li class="flex items-center gap-2 py-1 text-xs">
+              <span class="text-muted-foreground">{index + 1}</span>
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm" {title}>{title}</div>
+                <div class="text-muted-foreground truncate">
+                  {formatArtistsForDisplay(track.artist)}
+                </div>
+              </div>
+              <button
+                type="button"
+                title="Remove from queue"
+                aria-label="Remove {title} from queue"
+                class="text-muted-foreground hover:text-foreground hover:bg-muted grid size-9 shrink-0 cursor-pointer place-items-center rounded-md"
+                onclick={() => trackStore.removeQueuedTrack(index)}
+              >
+                <X class="size-4" />
+              </button>
+            </li>
+          {/each}
+        </ol>
+      </section>
+    {/if}
 
     {#if systemInfo.music_dir.warning}
       <div class="border-border/30 border-b p-4">
@@ -208,7 +251,7 @@
             <button
               type="button"
               class="text-muted-foreground hover:text-foreground text-xs transition-colors"
-              onclick={clearCategoryFilter}
+              onclick={trackStore.clearCategoryFilter}
             >
               Clear
             </button>
@@ -224,7 +267,7 @@
                 ? 'bg-muted/20 text-foreground'
                 : ''}"
               aria-label="Show {category.displayName} songs"
-              onclick={() => selectCategoryFilter(category.name)}
+              onclick={() => trackStore.setCategoryFilter(category.name)}
             >
               <span class="truncate">{category.displayName}</span>
               <span class="text-xs opacity-70">{category.count}</span>
@@ -292,6 +335,33 @@
     {/if}
   </div>
 
+  <details
+    class="border-border/50 text-muted-foreground max-h-1/2 overflow-y-auto border-t p-3 text-xs"
+  >
+    <summary class="hover:text-foreground cursor-pointer">
+      Keyboard shortcuts
+    </summary>
+    <dl class="mt-2 grid grid-cols-[1fr_auto] gap-1">
+      <dt>Play or pause</dt>
+      <dd>Space / K</dd>
+      <dt>Previous / next track</dt>
+      <dd>← / →</dd>
+      <dt>Mute</dt>
+      <dd>M</dd>
+      <dt>Shuffle</dt>
+      <dd>S</dd>
+      <dt>Repeat</dt>
+      <dd>R</dd>
+      <dt>Search</dt>
+      <dd>/</dd>
+      <dt>Browse songs</dt>
+      <dd>↑ / ↓</dd>
+      <dt>Play selected song</dt>
+      <dd>Enter</dd>
+      <dt>Clear search or filter</dt>
+      <dd>Esc</dd>
+    </dl>
+  </details>
   <div class="border-border/50 border-t p-3 text-xs">
     <div class="text-muted-foreground flex items-center justify-between gap-3">
       <div class="min-w-0 space-y-1">

@@ -1,25 +1,18 @@
 import { derived, writable } from "svelte/store";
 import type { Track } from "$lib/types";
-import {
-  calculateNextIndex,
-  calculatePreviousIndex,
-  clearShuffleHistory,
-  handleShuffleNext,
-  handleShufflePrevious,
-  trackIndex,
-} from "$lib/stores/trackNavigation";
-import { parseArtists } from "$lib/utils/formatters";
+import { trackIndex } from "$lib/stores/trackNavigation";
+import { playbackStep, shuffledIds, upcomingTrackId } from "./playbackOrder";
+import { artistName, artistNames } from "$lib/artistAliases";
 import { trackCategoryNames } from "$lib/utils/categoryMarkers";
-import {
-  navigateFilteredTracks,
-  selectedTrackIndexes,
-} from "$lib/stores/filteredTrackNavigation";
 
 export interface TrackState {
   // Replace the array when changing a track so cached navigation stays current.
   tracks: Track[];
   tracksLoading: boolean;
   currentTrackId: string | null;
+  queueIds: string[];
+  queueBackIds: string[];
+  searchShuffle: { query: string; ids: string[] } | null;
   playHistoryIds: string[];
   historyPosition: number;
   is_shuffle: boolean;
@@ -32,12 +25,16 @@ interface TrackStoreState extends TrackState {
   readonly currentTrackIndex: number | null;
   readonly currentTrack: Track | null;
   readonly playHistory: Track[];
+  readonly queue: Track[];
 }
 
 const initialState: TrackState = {
   tracks: [],
   tracksLoading: true,
   currentTrackId: null,
+  queueIds: [],
+  queueBackIds: [],
+  searchShuffle: null,
   playHistoryIds: [],
   historyPosition: -1,
   is_shuffle: false,
@@ -46,16 +43,112 @@ const initialState: TrackState = {
   playRequestId: 0,
 };
 
+function reconcileOrder(
+  state: TrackState,
+  tracks: Track[],
+  previousId?: string,
+  newId?: string,
+) {
+  const reconcile = (ids: string[]) =>
+    ids
+      .map((id) => (id === previousId && newId ? newId : id))
+      .filter((id) => trackIndex(tracks, id) !== -1);
+  const ids = state.searchShuffle && reconcile(state.searchShuffle.ids);
+  return {
+    queueIds: reconcile(state.queueIds),
+    queueBackIds: reconcile(state.queueBackIds),
+    searchShuffle:
+      ids?.length && state.searchShuffle
+        ? { ...state.searchShuffle, ids }
+        : null,
+  };
+}
+
+function selection(currentTrackId: string | null) {
+  return {
+    currentTrackId,
+    searchShuffle: null,
+    queueBackIds: [],
+    playHistoryIds: currentTrackId ? [currentTrackId] : [],
+    historyPosition: currentTrackId ? 0 : -1,
+  };
+}
+
+function sameTrack(a: Track, b: Track) {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.artist === b.artist &&
+    a.filename === b.filename &&
+    a.duration === b.duration &&
+    a.updated_at === b.updated_at &&
+    a.has_cover === b.has_cover &&
+    a.cover_small_url === b.cover_small_url &&
+    a.cover_original_url === b.cover_original_url &&
+    a.cover_thumbhash === b.cover_thumbhash &&
+    a.opus_url === b.opus_url &&
+    a.tags.length === b.tags.length &&
+    a.tags.every(
+      (tag, i) =>
+        tag.name === b.tags[i].name &&
+        tag.display_name === b.tags[i].display_name,
+    )
+  );
+}
+
+function reconcileLibrary(
+  state: TrackState,
+  tracks: Track[],
+  fallback: string | null,
+): TrackState {
+  if (
+    !state.tracksLoading &&
+    state.currentTrackId &&
+    tracks.length === state.tracks.length &&
+    tracks.every((track, i) => sameTrack(track, state.tracks[i]))
+  )
+    return state;
+  const order = reconcileOrder(state, tracks);
+  const next = { ...state, ...order, tracks, tracksLoading: false };
+  if (state.currentTrackId === null) return { ...next, ...selection(fallback) };
+
+  let position = state.historyPosition;
+  const history = state.playHistoryIds.filter((id, index) => {
+    if (trackIndex(tracks, id) !== -1) return true;
+    if (index < state.historyPosition) position--;
+    return false;
+  });
+  if (trackIndex(tracks, state.currentTrackId) === -1) {
+    if (order.queueBackIds.length && !order.queueIds.length) {
+      next.currentTrackId = upcomingTrackId(next) ?? fallback;
+      next.queueBackIds = [];
+    } else {
+      next.currentTrackId =
+        order.queueIds.shift() ?? order.searchShuffle?.ids[0] ?? fallback;
+    }
+    if (!next.currentTrackId) return { ...next, ...selection(null) };
+    position = history.indexOf(next.currentTrackId);
+    if (position === -1) position = history.push(next.currentTrackId) - 1;
+  }
+  return {
+    ...next,
+    playHistoryIds: history,
+    historyPosition: Math.min(position, history.length - 1),
+  };
+}
+
 function replaceTrack(
   state: TrackState,
   track: Track,
   previousId: string,
 ): TrackState {
+  const tracks = state.tracks.map((entry) =>
+    entry.id === previousId ? track : entry,
+  );
   return {
     ...state,
-    tracks: state.tracks.map((entry) =>
-      entry.id === previousId ? track : entry,
-    ),
+    tracks,
+    ...reconcileOrder(state, tracks, previousId, track.id),
     currentTrackId:
       state.currentTrackId === previousId ? track.id : state.currentTrackId,
     playHistoryIds: state.playHistoryIds.map((id) =>
@@ -69,98 +162,106 @@ function createTrackStore() {
   const { set, update } = store;
   const view = derived(store, (state): TrackStoreState => {
     const index = trackIndex(state.tracks, state.currentTrackId);
+    const resolveTracks = (ids: string[]) =>
+      ids
+        .map((id) => state.tracks[trackIndex(state.tracks, id)])
+        .filter((track): track is Track => !!track);
     return {
       ...state,
       currentTrackIndex: index === -1 ? null : index,
       currentTrack: state.tracks[index] ?? null,
-      playHistory: state.playHistoryIds
-        .map((id) => state.tracks[trackIndex(state.tracks, id)])
-        .filter((track): track is Track => !!track),
+      playHistory: resolveTracks(state.playHistoryIds),
+      queue: resolveTracks(state.queueIds),
     };
   });
-  const emptySelection = {
-    currentTrackId: null,
-    playHistoryIds: [],
-    historyPosition: -1,
-  };
+  function navigate(direction: 1 | -1, play = false) {
+    update((state) => {
+      if (
+        !state.currentTrackId &&
+        !(direction === 1 && state.queueIds.length) &&
+        !state.selectedArtist &&
+        !state.selectedCategory
+      )
+        return state;
+      const step = playbackStep(state, direction);
+      if (!step.currentTrackId) return state;
+      const advance =
+        step.currentTrackId !== state.currentTrackId ||
+        step.queueIds !== undefined ||
+        step.historyPosition !== undefined;
+      return {
+        ...state,
+        ...step,
+        playRequestId:
+          state.playRequestId +
+          Number(advance && (play || !state.currentTrackId)),
+      };
+    });
+  }
 
   return {
     subscribe: view.subscribe,
     setTracks: (tracks: Track[]) =>
-      update((state) => {
-        const next = { ...state, tracks, tracksLoading: false };
-        if (tracks.length === 0) return { ...next, ...emptySelection };
-        if (state.currentTrackId === null) {
-          return {
-            ...next,
-            currentTrackId: tracks[0].id,
-            playHistoryIds: [tracks[0].id],
-            historyPosition: 0,
-          };
-        }
-        if (trackIndex(tracks, state.currentTrackId) === -1)
-          return { ...next, ...emptySelection };
-        let position = state.historyPosition;
-        const history = state.playHistoryIds.filter((id, index) => {
-          if (trackIndex(tracks, id) !== -1) return true;
-          if (index < state.historyPosition) position--;
-          return false;
-        });
-        return {
-          ...next,
-          playHistoryIds: history.length ? history : [state.currentTrackId],
-          historyPosition: history.length ? position : 0,
-        };
-      }),
+      update((state) =>
+        reconcileLibrary(
+          state,
+          tracks,
+          state.currentTrackId ? null : (tracks[0]?.id ?? null),
+        ),
+      ),
     setCurrentTrackIndex: (index: number | null) =>
-      update((state) => {
-        const track = index === null ? undefined : state.tracks[index];
-        if (!track) return { ...state, currentTrackId: null };
-        if (
-          state.playHistoryIds.length === 0 ||
-          (state.playHistoryIds.length === 1 &&
-            state.historyPosition === 0 &&
-            state.currentTrackId === state.tracks[0].id &&
-            index !== 0)
-        ) {
-          return {
-            ...state,
-            currentTrackId: track.id,
-            playHistoryIds: [track.id],
-            historyPosition: 0,
-          };
-        }
-        const position = state.playHistoryIds.indexOf(track.id);
-        if (position !== -1)
-          return {
-            ...state,
-            currentTrackId: track.id,
-            historyPosition: position,
-          };
-        return {
-          ...state,
-          currentTrackId: track.id,
-          playHistoryIds: [...state.playHistoryIds, track.id],
-          historyPosition: state.playHistoryIds.length,
-          playRequestId: state.playRequestId + 1,
-        };
-      }),
+      update((state) => ({
+        ...state,
+        ...selection(index === null ? null : (state.tracks[index]?.id ?? null)),
+      })),
     playTrack: (index: number) =>
       update((state) => {
         const track = state.tracks[index];
         if (!track || state.currentTrackId === track.id) return state;
         return {
           ...state,
-          currentTrackId: track.id,
-          playHistoryIds: [track.id],
-          historyPosition: 0,
+          ...selection(track.id),
+          searchShuffle: state.searchShuffle?.ids.includes(track.id)
+            ? state.searchShuffle
+            : null,
           playRequestId: state.playRequestId + 1,
         };
       }),
+    enqueue: (id: string, placement: "next" | "last") =>
+      update((state) => {
+        if (trackIndex(state.tracks, id) === -1) return state;
+        return {
+          ...state,
+          queueIds:
+            placement === "next"
+              ? [id, ...state.queueIds]
+              : [...state.queueIds, id],
+        };
+      }),
+    removeQueuedTrack: (position: number) =>
+      update((state) => ({
+        ...state,
+        queueIds: state.queueIds.filter((_, index) => position !== index),
+      })),
+    clearQueue: () => update((state) => ({ ...state, queueIds: [] })),
+    shuffleResults: (query: string, indexes: Iterable<number>) =>
+      update((state) => {
+        const ids = shuffledIds(state.tracks, indexes);
+        if (!ids.length) return state;
+        return {
+          ...state,
+          ...selection(ids[0]),
+          searchShuffle: { query, ids },
+          playRequestId: state.playRequestId + 1,
+        };
+      }),
+    stopSearchShuffle: () =>
+      update((state) => ({ ...state, ...selection(state.currentTrackId) })),
     playHistoryTrack: (position: number) =>
       update((state) => {
         const id = state.playHistoryIds[position];
-        if (!state.is_shuffle || id === undefined) return state;
+        if (!state.is_shuffle || state.searchShuffle || id === undefined)
+          return state;
         return {
           ...state,
           currentTrackId: id,
@@ -169,64 +270,26 @@ function createTrackStore() {
             state.playRequestId + Number(id !== state.currentTrackId),
         };
       }),
-    nextTrack: (play = false) =>
-      update((state) => {
-        if (state.tracks.length === 0) return state;
-        const nextState = (partial: Partial<TrackState>) => ({
-          ...state,
-          ...partial,
-          playRequestId:
-            state.playRequestId +
-            Number(
-              play &&
-                partial.currentTrackId !== undefined &&
-                partial.currentTrackId !== state.currentTrackId,
-            ),
-        });
-        if (state.selectedArtist || state.selectedCategory) {
-          const indexes = selectedTrackIndexes(state);
-          return indexes.length
-            ? nextState(navigateFilteredTracks(state, indexes, 1))
-            : state;
-        }
-        if (state.currentTrackId === null) return state;
-        if (state.is_shuffle) return nextState(handleShuffleNext(state));
-        const index = trackIndex(state.tracks, state.currentTrackId);
-        return nextState({
-          currentTrackId:
-            state.tracks[calculateNextIndex(index, state.tracks.length)].id,
-        });
-      }),
-    previousTrack: () =>
-      update((state) => {
-        if (state.tracks.length === 0) return state;
-        if (state.selectedArtist || state.selectedCategory) {
-          const indexes = selectedTrackIndexes(state);
-          return indexes.length
-            ? { ...state, ...navigateFilteredTracks(state, indexes, -1) }
-            : state;
-        }
-        if (state.currentTrackId === null) return state;
-        if (state.is_shuffle)
-          return { ...state, ...handleShufflePrevious(state) };
-        const index = trackIndex(state.tracks, state.currentTrackId);
-        return {
-          ...state,
-          currentTrackId:
-            state.tracks[calculatePreviousIndex(index, state.tracks.length)].id,
-        };
-      }),
+    nextTrack: (play = false) => navigate(1, play),
+    previousTrack: (play = false) => navigate(-1, play),
     toggleShuffle: () =>
       update((state) => ({
         ...state,
-        ...clearShuffleHistory(state, !state.is_shuffle),
+        ...selection(state.currentTrackId),
+        is_shuffle: !state.is_shuffle,
       })),
     setShuffle: (is_shuffle: boolean) =>
-      update((state) => ({
-        ...state,
-        ...clearShuffleHistory(state, is_shuffle),
-      })),
-    setArtistFilter: (artist: string) =>
+      update((state) =>
+        state.is_shuffle === is_shuffle
+          ? state
+          : {
+              ...state,
+              ...selection(state.currentTrackId),
+              is_shuffle,
+            },
+      ),
+    setArtistFilter: (name: string) => {
+      const artist = artistName(name);
       update((state) =>
         state.selectedArtist === artist
           ? state
@@ -235,7 +298,8 @@ function createTrackStore() {
               selectedArtist: artist,
               selectedCategory: null,
             },
-      ),
+      );
+    },
     clearArtistFilter: () =>
       update((state) => ({ ...state, selectedArtist: null })),
     setCategoryFilter: (category: string) =>
@@ -264,34 +328,13 @@ function createTrackStore() {
       ),
     deleteTrack: (trackId: string) =>
       update((state) => {
-        const index = state.tracks.findIndex((track) => track.id === trackId);
+        const index = trackIndex(state.tracks, trackId);
         if (index === -1) return state;
-        const tracks = state.tracks.filter((track) => track.id !== trackId);
-        const currentTrackId =
-          state.currentTrackId === trackId
-            ? (tracks[Math.min(index, tracks.length - 1)]?.id ?? null)
-            : state.currentTrackId;
-        let position = state.historyPosition;
-        const history = state.playHistoryIds.filter((id, index) => {
-          if (id !== trackId) return true;
-          if (index < state.historyPosition) position--;
-          return false;
-        });
-        position = Math.min(position, history.length - 1);
-        if (state.currentTrackId === trackId && currentTrackId) {
-          position = history.indexOf(currentTrackId);
-          if (position === -1) {
-            position = history.length;
-            history.push(currentTrackId);
-          }
-        }
-        return {
-          ...state,
-          tracks,
-          currentTrackId,
-          playHistoryIds: history,
-          historyPosition: position,
-        };
+        const tracks = state.tracks.toSpliced(index, 1);
+        const fallback = state.currentTrackId
+          ? (tracks[index] ?? tracks.at(-1))
+          : null;
+        return reconcileLibrary(state, tracks, fallback?.id ?? null);
       }),
     reset: () => set(initialState),
   };
@@ -318,7 +361,7 @@ export const tracksStore = derived<typeof trackStore, Track[]>(
 export const artistCountsStore = derived(tracksStore, (tracks) => {
   const counts = new Map<string, number>();
   for (const track of tracks) {
-    for (const artist of new Set(parseArtists(track.artist))) {
+    for (const artist of artistNames(track.artist)) {
       counts.set(artist, (counts.get(artist) ?? 0) + 1);
     }
   }

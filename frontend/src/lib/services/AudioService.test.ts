@@ -275,26 +275,38 @@ describe("AudioService", () => {
     expect(get(audioService.currentBufferedRangesStore)).toEqual([]);
   });
 
-  it("replaces a pending initial seek when the selection changes before metadata loads", () => {
-    audioService.updateAudioSource(mockTrack, false, 42);
+  it("replaces an interrupted seek when the selection changes before metadata loads", () => {
+    audioService.updateAudioSource(mockTrack, true, 42);
+    audioService.startSeeking();
+    audioService.seek(60);
     audioService.updateAudioSource(
       {
         ...mockTrack,
         id: "2",
         opus_url: "/second.opus",
       },
-      false,
+      true,
       12,
     );
     mockAudio.dispatchEvent(new Event("loadedmetadata"));
     expect(mockAudio.currentTime).toBe(12);
     expect(mockAudio.src).toBe("/second.opus");
+    mockAudio.currentTime = 13;
+    mockAudio.dispatchEvent(new Event("timeupdate"));
+    expect(get(audioService.currentTimeStore)).toBe(13);
   });
 
-  it("should play audio", () => {
+  it("reflects play immediately and ignores a delayed play event after pause", () => {
+    vi.mocked(mockAudio.play).mockImplementationOnce(() => {
+      Object.defineProperty(mockAudio, "paused", { value: false });
+      return Promise.resolve();
+    });
     audioService.updateAudioSource(mockTrack, false);
     audioService.play();
-    expect(mockAudio.play).toHaveBeenCalled();
+    expect(get(audioService.isPlayingStore)).toBe(true);
+    audioService.pause();
+    mockAudio.dispatchEvent(new Event("play"));
+    expect(get(audioService.isPlayingStore)).toBe(false);
   });
 
   it("should pause audio", () => {

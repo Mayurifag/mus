@@ -16,7 +16,6 @@
     audioService?: AudioService;
     onToggleMenu?: () => void;
   } = $props();
-  let progressValue = $state(0);
   let volumeValue = $state(1);
   let isPlaying = $state(false);
   let isMuted = $state(false);
@@ -30,10 +29,7 @@
     const unsubscribers = [
       audioService.isPlayingStore.subscribe((value) => (isPlaying = value)),
       audioService.isMutedStore.subscribe((value) => (isMuted = value)),
-      audioService.currentTimeStore.subscribe((value) => {
-        currentTime = value;
-        progressValue = value;
-      }),
+      audioService.currentTimeStore.subscribe((value) => (currentTime = value)),
       audioService.durationStore.subscribe((value) => (duration = value)),
       audioService.volumeStore.subscribe((value) => (volumeValue = value)),
       audioService.isRepeatStore.subscribe((value) => (isRepeat = value)),
@@ -45,12 +41,25 @@
   });
 </script>
 
+{#snippet progress(wrapperClass: string)}
+  {#key $trackStore.currentTrackId}
+    <ProgressControl
+      {audioService}
+      {currentTime}
+      {duration}
+      {bufferedRanges}
+      disabled={!$trackStore.currentTrack}
+      {wrapperClass}
+    />
+  {/key}
+{/snippet}
+
 <div
   data-player-footer
   class="bg-overlay sm700:h-[var(--footer-height-desktop)] fixed right-0 bottom-0 left-0 z-50 h-[var(--footer-height-mobile)] border-t"
   style="padding-bottom: var(--safe-area-inset-bottom); padding-left: var(--safe-area-inset-left); padding-right: var(--safe-area-inset-right);"
 >
-  <div class="bg-overlay text-card-foreground h-full">
+  <div class="bg-overlay text-card-foreground relative h-full">
     <div
       class="sm700:hidden flex h-[var(--footer-height-mobile)] flex-col gap-2 p-3"
     >
@@ -70,22 +79,14 @@
         <VolumeControl
           {audioService}
           {isMuted}
-          bind:volumeValue
+          {volumeValue}
           wrapperClass="w-32 flex-shrink-0"
           buttonClass="h-12 w-12 flex-shrink-0"
           iconClass="h-6 w-6"
         />
       </div>
 
-      <ProgressControl
-        {audioService}
-        bind:progressValue
-        {currentTime}
-        {duration}
-        {bufferedRanges}
-        disabled={!$trackStore.currentTrack}
-        wrapperClass="gap-3 px-4"
-      />
+      {@render progress("gap-3 px-4")}
 
       <CurrentTrackInfo track={$trackStore.currentTrack} mobile />
       <div class="flex-1"></div>
@@ -117,37 +118,39 @@
           <VolumeControl
             {audioService}
             {isMuted}
-            bind:volumeValue
+            {volumeValue}
             wrapperClass="w-24"
             buttonClass="h-9 w-9"
             iconClass="h-5 w-5"
           />
         </div>
 
-        <ProgressControl
-          {audioService}
-          bind:progressValue
-          {currentTime}
-          {duration}
-          {bufferedRanges}
-          disabled={!$trackStore.currentTrack}
-          wrapperClass="desktop:mt-2 mb-2 w-full"
-        />
-      </div>
-
-      <div
-        class="absolute inset-y-0 right-0 flex w-auto items-center justify-end space-x-2 pr-4"
-      >
-        <Button
-          variant="ghost"
-          size="icon"
-          class="icon-glow-effect desktop:hidden ml-2"
-          onclick={onToggleMenu}
-          aria-label="Open menu"
-        >
-          <Menu class="h-5 w-5" />
-        </Button>
+        {@render progress("desktop:mt-2 mb-2 w-full")}
       </div>
     </div>
+    <Button
+      variant="ghost"
+      size="icon"
+      class="icon-glow-effect desktop:hidden absolute top-1/2 right-3 size-11 -translate-y-1/2"
+      onclick={onToggleMenu}
+      data-library-menu
+      aria-label="Open menu"
+    >
+      <Menu class="size-5" />
+      {#if $trackStore.queue.length}
+        <span
+          class="bg-accent text-accent-foreground absolute top-0 right-0 min-w-4 rounded-full px-1 text-[11px] leading-4"
+        >
+          {$trackStore.queue.length}
+        </span>
+      {/if}
+    </Button>
+    <span class="sr-only" aria-live="polite">
+      {#if $trackStore.queue.length}
+        {$trackStore.queue.length} in queue. Next: {$trackStore.queue[0].title}
+      {:else}
+        Queue empty
+      {/if}
+    </span>
   </div>
 </div>

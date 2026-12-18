@@ -1,46 +1,5 @@
-import { vi } from "vitest";
-import { parseArtists } from "$lib/utils/formatters";
-
-const mockTrackStoreState = vi.hoisted(() => ({
-  selectedArtist: null as string | null,
-  tracks: [] as { artist: string }[],
-}));
-
-const mockTrackStore = vi.hoisted(() => ({
-  subscribe: vi.fn((callback: (value: typeof mockTrackStoreState) => void) => {
-    callback(mockTrackStoreState);
-    return () => {};
-  }),
-  playTrack: vi.fn(),
-  setArtistFilter: vi.fn(),
-  setCategoryFilter: vi.fn(),
-}));
-
-const mockArtistCountsStore = vi.hoisted(() => ({
-  subscribe: vi.fn((callback: (value: Record<string, number>) => void) => {
-    const counts = new Map<string, number>();
-    for (const track of mockTrackStoreState.tracks) {
-      for (const artist of new Set(parseArtists(track.artist))) {
-        counts.set(artist, (counts.get(artist) ?? 0) + 1);
-      }
-    }
-    callback(Object.fromEntries(counts));
-    return () => {};
-  }),
-}));
-
-vi.mock("$lib/stores/trackStore", () => ({
-  artistCountsStore: mockArtistCountsStore,
-  selectedArtistStore: {
-    subscribe: (run: (value: string | null) => void) => {
-      run(mockTrackStoreState.selectedArtist);
-      return () => {};
-    },
-  },
-  trackStore: mockTrackStore,
-}));
-
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { get } from "svelte/store";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import type { Track, TimeRange } from "$lib/types";
 import type { AudioService } from "$lib/services/AudioService";
@@ -67,11 +26,9 @@ describe("TrackItem component", () => {
       updated_at: 1640995200,
     };
 
-    // Clear the mocks
-    vi.mocked(trackStore.playTrack).mockClear();
-    vi.mocked(trackStore.setArtistFilter).mockClear();
-    mockTrackStoreState.selectedArtist = null;
-    mockTrackStoreState.tracks = [mockTrack, { ...mockTrack, id: "2" }];
+    trackStore.reset();
+    trackStore.setTracks([mockTrack, { ...mockTrack, id: "2" }]);
+    trackStore.setCurrentTrackIndex(1);
     permissionsStore.set({ can_write_music_files: false });
   });
 
@@ -172,7 +129,7 @@ describe("TrackItem component", () => {
     await fireEvent.keyDown(edit, { key: "Enter" });
 
     expect(onEdit).toHaveBeenCalledWith(mockTrack);
-    expect(trackStore.playTrack).not.toHaveBeenCalled();
+    expect(get(trackStore).currentTrackId).toBe("2");
   });
 
   it("renders title-derived category links", async () => {
@@ -190,41 +147,18 @@ describe("TrackItem component", () => {
       screen.getByRole("button", { name: "Show Right version songs" }),
     );
 
-    expect(trackStore.setCategoryFilter).toHaveBeenCalledWith("right-version");
+    expect(get(trackStore).selectedCategory).toBe("right-version");
+    expect(get(trackStore).currentTrackId).toBe("2");
   });
 
-  it("calls playTrack when Enter key is pressed", async () => {
-    render(TrackItem, { track: mockTrack, index: 3, isSelected: false });
-
-    const trackItemElement = screen.getByTestId("track-item");
-    await fireEvent.keyDown(trackItemElement, { key: "Enter" });
-
-    expect(vi.mocked(trackStore.playTrack)).toHaveBeenCalledWith(3);
-  });
-
-  it.each(["Enter", " "])(
-    "does not play the track when %s is pressed on a category button",
-    async (key) => {
-      render(TrackItem, {
-        track: {
-          ...mockTrack,
-          tags: [{ name: "cover", display_name: "Cover" }],
-        },
-        index: 0,
-      });
-      const button = screen.getByRole("button", { name: "Show Cover songs" });
-      expect(await fireEvent.keyDown(button, { key })).toBe(true);
-      expect(trackStore.playTrack).not.toHaveBeenCalled();
-    },
-  );
-
-  it("calls playTrack when Space key is pressed", async () => {
-    render(TrackItem, { track: mockTrack, index: 4, isSelected: false });
-
-    const trackItemElement = screen.getByTestId("track-item");
-    await fireEvent.keyDown(trackItemElement, { key: " " });
-
-    expect(vi.mocked(trackStore.playTrack)).toHaveBeenCalledWith(4);
+  it("only plays once when Enter is held down", async () => {
+    render(TrackItem, { track: mockTrack, index: 0 });
+    const play = screen.getByRole("button", { name: "Play Test Song" });
+    await fireEvent.click(play);
+    expect(get(trackStore).currentTrackId).toBe("1");
+    expect(await fireEvent.keyDown(play, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
   });
 
   it("filters by artist when artist is clicked", async () => {
@@ -237,15 +171,13 @@ describe("TrackItem component", () => {
     await fireEvent.mouseUp(artistButton, { button: 0 });
     await fireEvent.click(artistButton);
 
-    expect(vi.mocked(trackStore.setArtistFilter)).toHaveBeenCalledWith(
-      "Test Artist",
-    );
-    expect(vi.mocked(trackStore.playTrack)).not.toHaveBeenCalled();
+    expect(get(trackStore).selectedArtist).toBe("Test Artist");
+    expect(get(trackStore).currentTrackId).toBe("2");
   });
 
   it("renders duplicate artists once", () => {
     mockTrack.artist = "Test Artist; Test Artist";
-    mockTrackStoreState.tracks = [mockTrack, { ...mockTrack, id: "2" }];
+    trackStore.setTracks([mockTrack, { ...mockTrack, id: "2" }]);
 
     render(TrackItem, { track: mockTrack, index: 0, isSelected: false });
 
@@ -256,7 +188,7 @@ describe("TrackItem component", () => {
 
   it("renders spaces after artist separators", () => {
     mockTrack.artist = "Artist A; Artist B";
-    mockTrackStoreState.tracks = [mockTrack, { ...mockTrack, id: "2" }];
+    trackStore.setTracks([mockTrack, { ...mockTrack, id: "2" }]);
 
     render(TrackItem, { track: mockTrack, index: 0, isSelected: false });
 
@@ -265,8 +197,8 @@ describe("TrackItem component", () => {
     );
   });
 
-  it("plays the row when selected artist text is clicked", async () => {
-    mockTrackStoreState.selectedArtist = "Test Artist";
+  it("shows an already selected artist as plain text", () => {
+    trackStore.setArtistFilter("Test Artist");
     render(TrackItem, { track: mockTrack, index: 0, isSelected: false });
 
     expect(
@@ -275,16 +207,11 @@ describe("TrackItem component", () => {
       }),
     ).not.toBeInTheDocument();
 
-    const artistText = screen.getByText("Test Artist");
-    await fireEvent.mouseDown(artistText, { button: 0 });
-    await fireEvent.mouseUp(artistText, { button: 0 });
-
-    expect(vi.mocked(trackStore.setArtistFilter)).not.toHaveBeenCalled();
-    expect(vi.mocked(trackStore.playTrack)).toHaveBeenCalledWith(0);
+    expect(screen.getByText("Test Artist")).toBeVisible();
   });
 
-  it("plays the row when a one-song artist is clicked", async () => {
-    mockTrackStoreState.tracks = [mockTrack];
+  it("shows a one-song artist as plain text", () => {
+    trackStore.setTracks([mockTrack]);
     render(TrackItem, { track: mockTrack, index: 0, isSelected: false });
 
     expect(
@@ -293,12 +220,7 @@ describe("TrackItem component", () => {
       }),
     ).not.toBeInTheDocument();
 
-    const artistText = screen.getByText("Test Artist");
-    await fireEvent.mouseDown(artistText, { button: 0 });
-    await fireEvent.mouseUp(artistText, { button: 0 });
-
-    expect(vi.mocked(trackStore.setArtistFilter)).not.toHaveBeenCalled();
-    expect(vi.mocked(trackStore.playTrack)).toHaveBeenCalledWith(0);
+    expect(screen.getByText("Test Artist")).toBeVisible();
   });
 
   describe("buffered ranges integration", () => {

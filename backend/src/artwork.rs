@@ -42,22 +42,20 @@ pub async fn stream_artwork(Query(query): Query<ArtworkSearchQuery>) -> Result<R
 
         let mut results = Vec::new();
         match search_itunes_quick(&query).await {
-            Ok(mut quick_results) => {
-                results.append(&mut quick_results);
-                let sorted = dedupe_and_sort(results.clone(), &query);
-                if !sorted.is_empty() {
-                    yield artwork_chunk(&sorted);
+            Ok(quick_results) => {
+                merge_artwork(&mut results, quick_results, &query);
+                if !results.is_empty() {
+                    yield artwork_chunk(&results);
                 }
             }
             Err(error) => tracing::warn!(provider = "iTunes", %error, "artwork provider failed"),
         }
 
         match search_itunes_artist_catalog(&query).await {
-            Ok(mut artist_results) => {
-                results.append(&mut artist_results);
-                let sorted = dedupe_and_sort(results.clone(), &query);
-                if !sorted.is_empty() {
-                    yield artwork_chunk(&sorted);
+            Ok(artist_results) => {
+                merge_artwork(&mut results, artist_results, &query);
+                if !results.is_empty() {
+                    yield artwork_chunk(&results);
                 }
             }
             Err(error) => tracing::warn!(provider = "iTunes", %error, "artwork provider failed"),
@@ -65,11 +63,10 @@ pub async fn stream_artwork(Query(query): Query<ArtworkSearchQuery>) -> Result<R
 
         if results.len() < 4 {
             match search_youtube(&query).await {
-                Ok(mut youtube_results) => {
-                    results.append(&mut youtube_results);
-                    let sorted = dedupe_and_sort(results.clone(), &query);
-                    if !sorted.is_empty() {
-                        yield artwork_chunk(&sorted);
+                Ok(youtube_results) => {
+                    merge_artwork(&mut results, youtube_results, &query);
+                    if !results.is_empty() {
+                        yield artwork_chunk(&results);
                     }
                 }
                 Err(error) => tracing::warn!(provider = "YouTube", %error, "artwork provider failed"),
@@ -78,18 +75,16 @@ pub async fn stream_artwork(Query(query): Query<ArtworkSearchQuery>) -> Result<R
 
         if results.len() < 4 && !query_contains_apple_music_url(&query) {
             match search_cover_art_archive(&query).await {
-                Ok(mut caa_results) => {
-                    results.append(&mut caa_results);
-                    let sorted = dedupe_and_sort(results.clone(), &query);
-                    if !sorted.is_empty() {
-                        yield artwork_chunk(&sorted);
+                Ok(caa_results) => {
+                    merge_artwork(&mut results, caa_results, &query);
+                    if !results.is_empty() {
+                        yield artwork_chunk(&results);
                     }
                 }
                 Err(error) => tracing::warn!(provider = "Cover Art Archive", %error, "artwork provider failed"),
             }
         }
 
-        let results = dedupe_and_sort(results, &query);
         cache_artwork_results(cache_key, results);
     };
 
@@ -139,19 +134,16 @@ fn normalize_cyrillic_combining(value: &str) -> String {
         .replace("Е\u{0308}", "Ё")
 }
 
-fn dedupe_and_sort(
-    results: Vec<ArtworkSearchResult>,
+fn merge_artwork(
+    results: &mut Vec<ArtworkSearchResult>,
+    incoming: Vec<ArtworkSearchResult>,
     query: &ArtworkSearchQuery,
-) -> Vec<ArtworkSearchResult> {
+) {
+    results.extend(incoming);
     let mut seen = HashSet::new();
-    let mut deduped = results
-        .into_iter()
-        .filter(|result| seen.insert(result.image_url.clone()))
-        .collect::<Vec<_>>();
-
-    deduped.sort_by_key(|result| std::cmp::Reverse(artwork_relevance(result, query)));
-    deduped.truncate(18);
-    deduped
+    results.retain(|result| seen.insert(result.image_url.clone()));
+    results.sort_by_key(|result| std::cmp::Reverse(artwork_relevance(result, query)));
+    results.truncate(18);
 }
 
 fn artwork_relevance(result: &ArtworkSearchResult, query: &ArtworkSearchQuery) -> u32 {
@@ -235,6 +227,32 @@ mod tests {
             width: Some(1200),
             height: Some(1200),
         }
+    }
+
+    #[test]
+    fn repeated_song_and_album_artwork_counts_once_before_fallback() {
+        let query = ArtworkSearchQuery {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: None,
+        };
+        let mut results = Vec::new();
+        let album = ArtworkSearchResult {
+            id: "album".into(),
+            ..artwork()
+        };
+        merge_artwork(&mut results, vec![artwork(), album.clone()], &query);
+        merge_artwork(&mut results, vec![artwork(), album], &query);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "artwork");
+
+        let fallback = ArtworkSearchResult {
+            id: "alternative".into(),
+            image_url: "https://example.com/other.jpg".into(),
+            ..artwork()
+        };
+        merge_artwork(&mut results, vec![fallback], &query);
+        assert_eq!(results.len(), 2);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import type { Track } from "$lib/types";
 import type { TrackState } from "$lib/stores/trackStore";
-import { selectedTrackIndexes } from "$lib/stores/filteredTrackNavigation";
 import { trackIndex } from "$lib/stores/trackNavigation";
+import { upcomingTrackId } from "$lib/stores/playbackOrder";
 
 const OPUS_PRELOAD_BYTES = 96 * 1024;
 
@@ -10,23 +10,7 @@ export function getNextTrackForPreload(state: TrackState): Track | null {
     return null;
   }
 
-  const { tracks, currentTrackId, playHistoryIds, historyPosition } = state;
-  const filtered = state.selectedArtist || state.selectedCategory;
-  if (state.is_shuffle) {
-    if (historyPosition + 1 >= playHistoryIds.length) return null;
-    const indexes = filtered ? new Set(selectedTrackIndexes(state)) : null;
-    for (let i = historyPosition + 1; i < playHistoryIds.length; i++) {
-      const index = trackIndex(tracks, playHistoryIds[i]);
-      if (index !== -1 && (!indexes || indexes.has(index)))
-        return tracks[index];
-    }
-    return null;
-  }
-  const current = trackIndex(tracks, currentTrackId);
-  if (!filtered) return tracks[(current + 1) % tracks.length];
-  const indexes = selectedTrackIndexes(state);
-  if (indexes.length === 0) return null;
-  return tracks[indexes[(indexes.indexOf(current) + 1) % indexes.length]];
+  return state.tracks[trackIndex(state.tracks, upcomingTrackId(state))] ?? null;
 }
 
 export class StreamPreloadService {

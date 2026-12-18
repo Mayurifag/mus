@@ -13,6 +13,7 @@ target/
 
 # Docker
 *.log
+/docker/cookies.txt
 
 # macOS
 .DS_Store

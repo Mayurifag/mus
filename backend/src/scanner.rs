@@ -13,7 +13,10 @@ use crate::{
     db::{self, ScanTrack, delete_track_row},
     derived::delete_track_derived_files,
     events::broadcast,
-    files::{file_content_hash, file_signature, inode, is_audio_path},
+    files::{
+        AudioSourceChanged, file_content_hash, file_signature, inode, is_audio_path,
+        verify_audio_source,
+    },
     media::{MediaMetadata, RejectedMedia, read_metadata},
     models::TrackDto,
     state::AppState,
@@ -40,10 +43,28 @@ struct FileSnapshot {
     content_hash: String,
 }
 
+impl FileSnapshot {
+    async fn verify(&self, path: &Path) -> Result<()> {
+        verify_audio_source(
+            &async_fs::metadata(path).await?,
+            inode(&self.meta),
+            Some(&self.file_signature),
+        )?;
+        Ok(())
+    }
+}
+
 struct PendingTrack<'a> {
     track: &'a ScanTrack,
     path: PathBuf,
     snapshot: FileSnapshot,
+}
+
+#[derive(Default)]
+struct PendingScan<'a> {
+    discovered: Vec<(PathBuf, FileSnapshot)>,
+    changed: Vec<PendingTrack<'a>>,
+    unchanged: Vec<&'a ScanTrack>,
 }
 
 #[derive(Default)]
@@ -82,7 +103,8 @@ impl<'a> ScanIndex<'a> {
 ///
 /// # Errors
 /// Returns directory, media, database, or worker failures with operation context.
-/// An unavailable music directory is not treated as an empty library.
+/// The directory identity persists across restarts. A replacement directory
+/// must contain a known recording before it can replace a populated library.
 /// Files for which ffprobe exits with code 1 are skipped and removed from the
 /// library, not deleted. Launch, timeout, malformed-output, and abnormal-exit
 /// failures abort scanning without removing the affected track's record.
@@ -101,8 +123,9 @@ pub async fn scan_music_dir(state: AppState) -> Result<()> {
     if state.shutdown.is_cancelled() {
         return Ok(());
     }
+    let root = checked_music_root(&state).await?;
     let mut current = HashSet::new();
-    let mut pending = Vec::new();
+    let mut pending = PendingScan::default();
     let tracks = db::scan_tracks(&state, None).await?;
     let existing = ScanIndex::new(&tracks);
 
@@ -125,9 +148,12 @@ pub async fn scan_music_dir(state: AppState) -> Result<()> {
         .await?;
     }
     tracing::info!("found {found} audio files");
-    reconcile_changed_tracks(&state, &mut current, pending).await?;
+    reconcile_scan(&state, &existing, &mut current, pending).await?;
 
-    prune_missing_tracks(&state, &tracks, |track| !current.contains(&track.file_path)).await
+    prune_missing_tracks(&state, &root, &tracks, |track| {
+        !current.contains(&track.file_path)
+    })
+    .await
 }
 
 async fn sync_changed_paths(state: AppState, mut paths: Vec<PathBuf>) -> Result<()> {
@@ -138,10 +164,11 @@ async fn sync_changed_paths(state: AppState, mut paths: Vec<PathBuf>) -> Result<
     if state.shutdown.is_cancelled() {
         return Ok(());
     }
+    let root = checked_music_root(&state).await?;
     paths.sort();
-    paths.dedup();
+    paths.dedup_by(|path, previous| path.starts_with(previous));
     let mut current = HashSet::new();
-    let mut pending = Vec::new();
+    let mut pending = PendingScan::default();
     let (paths, metadata) = tokio::task::spawn_blocking(move || {
         let metadata: Vec<_> = paths.iter().map(fs::metadata).collect();
         (paths, metadata)
@@ -157,10 +184,11 @@ async fn sync_changed_paths(state: AppState, mut paths: Vec<PathBuf>) -> Result<
     {
         tracks = db::scan_tracks(&state, Some(&paths)).await?;
     }
-    if tracks.len() != paths.len() {
+    let path_only = tracks.len() == paths.len();
+    if !path_only {
         tracks = db::scan_tracks(&state, None).await?;
     }
-    let existing = ScanIndex::new(&tracks);
+    let mut existing = ScanIndex::new(&tracks);
     for (path, result) in paths.iter().zip(metadata) {
         if state.shutdown.is_cancelled() {
             return Ok(());
@@ -199,25 +227,123 @@ async fn sync_changed_paths(state: AppState, mut paths: Vec<PathBuf>) -> Result<
             .await?;
         }
     }
-    reconcile_changed_tracks(&state, &mut current, pending).await?;
-    prune_missing_tracks(&state, &tracks, |track| {
-        !current.contains(&track.file_path)
-            && paths
-                .iter()
-                .any(|path| Path::new(&track.file_path).starts_with(path))
+    let affected = |track: &ScanTrack| {
+        paths
+            .iter()
+            .any(|path| Path::new(&track.file_path).starts_with(path))
+    };
+    let mut missing: HashSet<_> = pending
+        .changed
+        .iter()
+        .filter(|item| item.track.complete && item.track.id != item.snapshot.content_hash)
+        .filter(|item| !current.contains(&item.track.file_path))
+        .map(|item| item.track.id.as_str())
+        .collect();
+    for track in &tracks {
+        if track.complete
+            && !current.contains(&track.file_path)
+            && affected(track)
+            && !regular_audio_source(&track.file_path).await?
+            && still_registered(&state, track).await?
+        {
+            missing.insert(track.id.as_str());
+        }
+    }
+    for (_, snapshot) in &pending.discovered {
+        missing.remove(snapshot.content_hash.as_str());
+    }
+    for item in &pending.changed {
+        missing.remove(item.snapshot.content_hash.as_str());
+    }
+    let library;
+    if !missing.is_empty() {
+        if path_only {
+            library = db::scan_tracks(&state, None).await?;
+            existing = ScanIndex::new(&library);
+        }
+        recover_surviving_copies(&state, &existing, &mut current, &mut pending, missing).await?;
+    }
+    reconcile_scan(&state, &existing, &mut current, pending).await?;
+    prune_missing_tracks(&state, &root, &tracks, |track| {
+        !current.contains(&track.file_path) && affected(track)
     })
     .await
 }
 
-async fn prune_missing_tracks(
+async fn recover_surviving_copies<'a>(
     state: &AppState,
-    tracks: &[ScanTrack],
-    should_check: impl Fn(&ScanTrack) -> bool,
+    existing: &ScanIndex<'a>,
+    current: &mut HashSet<String>,
+    pending: &mut PendingScan<'a>,
+    missing: HashSet<&'a str>,
 ) -> Result<()> {
-    if state.shutdown.is_cancelled() {
-        return Ok(());
+    let inspected: HashSet<_> = pending
+        .changed
+        .iter()
+        .map(|item| item.path.as_path())
+        .collect();
+    let mut copies = HashMap::new();
+    let mut moves = HashMap::new();
+    let mut remaining = missing.len();
+    let candidates = audio_paths_in_dir(&state.music_dir);
+    pin_mut!(candidates);
+    while remaining > 0
+        && !state.shutdown.is_cancelled()
+        && let Some((path, metadata)) = candidates.try_next().await?
+    {
+        let name = path.to_string_lossy();
+        if current.contains(name.as_ref()) || inspected.contains(path.as_path()) {
+            continue;
+        }
+        let registered = existing.by_path.get(name.as_ref()).copied();
+        let signature = file_signature(&metadata);
+        if registered.is_some_and(|track| track.file_signature.as_deref() == Some(&signature)) {
+            continue;
+        }
+        let snapshot = match file_snapshot_from_metadata(&path, metadata, signature).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                scan_path_result(&path, Err(error)).await?;
+                continue;
+            }
+        };
+        let Some(&id) = existing.complete_ids.get(snapshot.content_hash.as_str()) else {
+            continue;
+        };
+        if let Some(track) = registered {
+            if track.id != id {
+                moves.insert(
+                    id,
+                    PendingTrack {
+                        track,
+                        path,
+                        snapshot,
+                    },
+                );
+            }
+        } else if copies.insert(id, (path, snapshot)).is_none() && missing.contains(id) {
+            remaining -= 1;
+        }
     }
-    let root = &state.music_dir;
+    for mut id in missing {
+        while !state.shutdown.is_cancelled() {
+            if let Some((path, snapshot)) = copies.remove(id) {
+                let result =
+                    discover_unregistered(state, existing, current, pending, &path, snapshot).await;
+                scan_path_result(&path, result).await?;
+                break;
+            }
+            let Some(item) = moves.remove(id) else {
+                break;
+            };
+            id = &item.track.id;
+            pending.changed.push(item);
+        }
+    }
+    Ok(())
+}
+
+async fn root_identity(root: &Path) -> Result<String> {
     let metadata = async_fs::metadata(root)
         .await
         .with_context(|| format!("music directory unavailable: {}", root.display()))?;
@@ -226,12 +352,101 @@ async fn prune_missing_tracks(
         "music path is not a directory: {}",
         root.display()
     );
+    let created = metadata
+        .created()
+        .ok()
+        .and_then(crate::files::system_time_nanos);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(format!(
+            "{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            created.unwrap_or_default()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let created = created.context("music directory creation time unavailable")?;
+        Ok(format!("{}:{created}", root.display()))
+    }
+}
+
+async fn contains_library_audio(state: &AppState) -> Result<bool> {
+    let paths = audio_paths_in_dir(&state.music_dir);
+    pin_mut!(paths);
+    while let Some((path, meta)) = paths.try_next().await? {
+        if state.shutdown.is_cancelled() {
+            return Ok(false);
+        }
+        let signature = file_signature(&meta);
+        let snapshot = file_snapshot_from_metadata(&path, meta, signature).await?;
+        if db::get_track_source(state, &snapshot.content_hash)
+            .await?
+            .is_some()
+        {
+            snapshot.verify(&path).await?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) async fn music_root_ready(state: &AppState) -> Result<bool> {
+    let identity = root_identity(&state.music_dir).await?;
+    let (previous, populated) = db::music_root(state).await?;
+    if !populated {
+        return Ok(true);
+    }
+    match previous {
+        Some(previous) => Ok(previous == identity),
+        None => contains_library_audio(state).await,
+    }
+}
+
+pub(crate) async fn can_write_music(state: &AppState) -> bool {
+    music_root_ready(state).await.unwrap_or(false)
+        && crate::files::can_write(&state.music_dir).await
+}
+
+async fn checked_music_root(state: &AppState) -> Result<String> {
+    let root = &state.music_dir;
+    let identity = root_identity(root).await?;
+    let (previous, populated) = db::music_root(state).await?;
+    if previous.as_ref() != Some(&identity) {
+        if populated {
+            ensure!(
+                contains_library_audio(state).await?,
+                "cannot verify the library in this directory; check the music mount"
+            );
+            ensure!(
+                identity == root_identity(root).await?,
+                "music directory changed during scan"
+            );
+        }
+        db::remember_music_root(state, identity.clone()).await?;
+    }
+    Ok(identity)
+}
+
+async fn prune_missing_tracks(
+    state: &AppState,
+    root: &str,
+    tracks: &[ScanTrack],
+    should_check: impl Fn(&ScanTrack) -> bool,
+) -> Result<()> {
     for track in tracks {
         if state.shutdown.is_cancelled() {
             break;
         }
         if should_check(track) && !regular_audio_source(&track.file_path).await? {
-            unregister_track(state, track).await?;
+            let _guard = state.mutation_lock(format!("track:{}", track.id)).await;
+            ensure!(
+                root_identity(&state.music_dir).await? == root,
+                "music directory changed during scan"
+            );
+            unregister_locked(state, track, None).await?;
         }
     }
     Ok(())
@@ -245,7 +460,7 @@ async fn sync_discovered_path<'a>(
     state: &AppState,
     existing: &ScanIndex<'a>,
     current: &mut HashSet<String>,
-    pending: &mut Vec<PendingTrack<'a>>,
+    pending: &mut PendingScan<'a>,
     path: PathBuf,
     metadata: fs::Metadata,
 ) -> Result<()> {
@@ -257,16 +472,11 @@ async fn sync_discovered_path<'a>(
         let signature = file_signature(&metadata);
         if let Some(&track) = existing.by_path.get(name.as_ref()) {
             if track.file_signature.as_deref() == Some(&signature) {
-                if let Some((updated, file_path)) =
-                    normalize_existing_track(state, track, &path).await?
-                {
-                    current.insert(file_path);
-                    broadcast_track_update(state, updated, &track.id);
-                }
+                pending.unchanged.push(track);
                 current.insert(name.into_owned());
             } else {
                 let snapshot = file_snapshot_from_metadata(&path, metadata, signature).await?;
-                pending.push(PendingTrack {
+                pending.changed.push(PendingTrack {
                     track,
                     path: path.clone(),
                     snapshot,
@@ -274,28 +484,7 @@ async fn sync_discovered_path<'a>(
             }
         } else {
             let snapshot = file_snapshot_from_metadata(&path, metadata, signature).await?;
-            if existing
-                .complete_ids
-                .contains(snapshot.content_hash.as_str())
-                && apply_relocation(state, current, &path, None, &snapshot).await?
-            {
-                return Ok(());
-            }
-            let Some(parsed) = read_scan_metadata(state, None, &path).await? else {
-                return Ok(());
-            };
-            let mut moved = None;
-            if let Some(candidates) =
-                inode(&snapshot.meta).and_then(|id| existing.by_inode.get(&id))
-            {
-                for &track in candidates {
-                    if !regular_audio_source(&track.file_path).await? {
-                        moved = Some(track);
-                        break;
-                    }
-                }
-            }
-            register_discovered_path(state, current, &path, snapshot, parsed, moved).await?;
+            discover_unregistered(state, existing, current, pending, &path, snapshot).await?;
         }
         Ok(())
     }
@@ -303,11 +492,51 @@ async fn sync_discovered_path<'a>(
     scan_path_result(&path, result).await
 }
 
+async fn discover_unregistered(
+    state: &AppState,
+    existing: &ScanIndex<'_>,
+    current: &mut HashSet<String>,
+    pending: &mut PendingScan<'_>,
+    path: &Path,
+    snapshot: FileSnapshot,
+) -> Result<()> {
+    if existing
+        .complete_ids
+        .contains(snapshot.content_hash.as_str())
+        && apply_relocation(
+            state,
+            current,
+            &mut pending.discovered,
+            path,
+            None,
+            &snapshot,
+        )
+        .await?
+    {
+        return Ok(());
+    }
+    current.insert(path.to_string_lossy().into_owned());
+    pending.discovered.push((path.to_path_buf(), snapshot));
+    Ok(())
+}
+
 async fn scan_path_result(path: &Path, result: Result<()>) -> Result<()> {
     if let Err(error) = &result
-        && source_disappeared(path, error).await?
+        && let Some(tag_error) = error.downcast_ref::<id3::Error>()
+        && matches!(
+            tag_error.kind,
+            id3::ErrorKind::Parsing
+                | id3::ErrorKind::StringDecoding(_)
+                | id3::ErrorKind::UnsupportedFeature
+        )
     {
-        tracing::debug!(path = %path.display(), "skipped vanished audio path");
+        tracing::warn!(path = %path.display(), "skipping audio with unreadable ID3 tags");
+        return Ok(());
+    }
+    if let Err(error) = &result
+        && (error.is::<AudioSourceChanged>() || source_disappeared(path, error).await?)
+    {
+        tracing::debug!(path = %path.display(), "skipped changed or vanished audio path");
         return Ok(());
     }
     result.with_context(|| format!("failed to sync audio path {}", path.display()))
@@ -322,11 +551,25 @@ async fn source_disappeared(path: &Path, error: &anyhow::Error) -> Result<bool> 
     Ok(not_found && !regular_audio_source(path).await?)
 }
 
-async fn unregister_track(state: &AppState, track: &ScanTrack) -> Result<()> {
-    let _guard = state.mutation_lock(format!("track:{}", track.id)).await;
-    if db::get_track(state, &track.id)
+async fn still_registered(state: &AppState, track: &ScanTrack) -> Result<bool> {
+    Ok(db::get_track_source(state, &track.id)
         .await?
-        .is_none_or(|registered| registered.file_path != track.file_path)
+        .is_some_and(|registered| registered.path == Path::new(&track.file_path)))
+}
+
+async fn unregister_locked(
+    state: &AppState,
+    track: &ScanTrack,
+    rejected: Option<(&Path, &FileSnapshot)>,
+) -> Result<()> {
+    if !still_registered(state, track).await? {
+        return Ok(());
+    }
+    if let Some((path, snapshot)) = rejected {
+        snapshot.verify(path).await?;
+    }
+    if rejected.is_none_or(|(path, _)| path != Path::new(&track.file_path))
+        && regular_audio_source(&track.file_path).await?
     {
         return Ok(());
     }
@@ -346,10 +589,11 @@ fn broadcast_track_removed(state: &AppState, track: &ScanTrack) {
     );
 }
 
-async fn reconcile_changed_tracks(
+async fn resolve_changed_moves(
     state: &AppState,
     current: &mut HashSet<String>,
-    pending: Vec<PendingTrack<'_>>,
+    pending: &[PendingTrack<'_>],
+    discovered: &mut Vec<(PathBuf, FileSnapshot)>,
 ) -> Result<()> {
     // Resolve moves before edits. Otherwise a new file at a moved track's old
     // path could take its identity before the scanner reaches its new path.
@@ -377,14 +621,39 @@ async fn reconcile_changed_tracks(
         if current.contains(&track.file_path) || snapshot.content_hash == track.id {
             continue;
         }
-        let result = apply_relocation(state, current, path, Some(track), snapshot).await;
+        let result =
+            apply_relocation(state, current, discovered, path, Some(track), snapshot).await;
         scan_path_result(path, result.map(|_| ())).await?;
+    }
+    Ok(())
+}
+
+async fn reconcile_scan(
+    state: &AppState,
+    existing: &ScanIndex<'_>,
+    current: &mut HashSet<String>,
+    mut pending: PendingScan<'_>,
+) -> Result<()> {
+    resolve_changed_moves(state, current, &pending.changed, &mut pending.discovered).await?;
+    pending
+        .changed
+        .retain(|item| !current.contains(&item.track.file_path));
+    let mut inputs = HashMap::new();
+    for snapshot in pending
+        .discovered
+        .iter()
+        .map(|(_, snapshot)| snapshot)
+        .chain(pending.changed.iter().map(|item| &item.snapshot))
+    {
+        *inputs
+            .entry(snapshot.content_hash.clone())
+            .or_insert(0usize) += 1;
     }
     for PendingTrack {
         track,
         path,
         snapshot,
-    } in pending
+    } in pending.changed
     {
         if state.shutdown.is_cancelled() {
             return Ok(());
@@ -395,10 +664,12 @@ async fn reconcile_changed_tracks(
         let result = async {
             if track.id == snapshot.content_hash {
                 if track.complete
-                    || read_scan_metadata(state, Some(track), &path)
+                    || read_scan_metadata(state, Some((track, &snapshot)), &path)
                         .await?
                         .is_some()
                 {
+                    let _guard = state.mutation_lock(format!("track:{}", track.id)).await;
+                    snapshot.verify(&path).await?;
                     current.insert(track.file_path.clone());
                     db::save_track_fingerprint(
                         state,
@@ -409,12 +680,47 @@ async fn reconcile_changed_tracks(
                     .await?;
                 }
             } else {
-                register_replacement(state, current, &path, snapshot, Some(track)).await?;
+                register_discovered_path(state, current, &path, snapshot, Some(track), &inputs)
+                    .await?;
             }
             Ok(())
         }
         .await;
         scan_path_result(&path, result).await?;
+    }
+    for (path, snapshot) in pending.discovered {
+        if state.shutdown.is_cancelled() {
+            return Ok(());
+        }
+        let mut moved = None;
+        if let Some(candidates) = inode(&snapshot.meta).and_then(|id| existing.by_inode.get(&id)) {
+            for &track in candidates {
+                if !current.contains(&track.file_path)
+                    && !regular_audio_source(&track.file_path).await?
+                {
+                    moved = Some(track);
+                    break;
+                }
+            }
+        }
+        let result =
+            register_discovered_path(state, current, &path, snapshot, moved, &inputs).await;
+        scan_path_result(&path, result).await?;
+    }
+    for track in pending.unchanged {
+        if state.shutdown.is_cancelled() {
+            return Ok(());
+        }
+        let path = Path::new(&track.file_path);
+        let result = normalize_existing_track(state, track, path)
+            .await
+            .map(|updated| {
+                if let Some((track_update, file_path)) = updated {
+                    current.insert(file_path);
+                    broadcast_track_update(state, track_update, &track.id);
+                }
+            });
+        scan_path_result(path, result).await?;
     }
     Ok(())
 }
@@ -422,11 +728,12 @@ async fn reconcile_changed_tracks(
 async fn apply_relocation(
     state: &AppState,
     current: &mut HashSet<String>,
+    discovered: &mut Vec<(PathBuf, FileSnapshot)>,
     path: &Path,
     previous: Option<&ScanTrack>,
     snapshot: &FileSnapshot,
 ) -> Result<bool> {
-    match relocate_registered_paths(state, path, previous, snapshot).await? {
+    match relocate_registered_paths(state, current, path, previous, snapshot).await? {
         Relocation::NotMoved => return Ok(false),
         Relocation::Copy => {
             if previous.is_some() {
@@ -447,32 +754,15 @@ async fn apply_relocation(
                 broadcast_track_removed(state, track);
             }
             for moved in tracks {
-                current.insert(moved.file_path.clone());
                 let id = moved.id.clone();
                 broadcast_track_update(state, moved.into(), &id);
             }
             if let Some(replacement) = replacement {
-                let (path, snapshot) = *replacement;
-                current.insert(path.to_string_lossy().into_owned());
-                let result = register_replacement(state, current, &path, snapshot, None).await;
-                scan_path_result(&path, result).await?;
+                discovered.push(*replacement);
             }
         }
     }
     Ok(true)
-}
-
-async fn register_replacement(
-    state: &AppState,
-    current: &mut HashSet<String>,
-    path: &Path,
-    snapshot: FileSnapshot,
-    previous: Option<&ScanTrack>,
-) -> Result<()> {
-    if let Some(parsed) = read_scan_metadata(state, previous, path).await? {
-        register_discovered_path(state, current, path, snapshot, parsed, previous).await?;
-    }
-    Ok(())
 }
 
 async fn register_discovered_path(
@@ -480,11 +770,18 @@ async fn register_discovered_path(
     current: &mut HashSet<String>,
     path: &Path,
     snapshot: FileSnapshot,
-    metadata: MediaMetadata,
     previous: Option<&ScanTrack>,
+    inputs: &HashMap<String, usize>,
 ) -> Result<()> {
     let name = path.to_string_lossy();
     let moved = previous.filter(|track| track.file_path != name);
+    let registered = previous
+        .filter(|track| track.file_path == name)
+        .map(|track| (track, &snapshot));
+    let Some(metadata) = read_scan_metadata(state, registered, path).await? else {
+        return Ok(());
+    };
+    snapshot.verify(path).await?;
     current.insert(name.into_owned());
     if let Some(track) = moved {
         current.insert(track.file_path.clone());
@@ -492,18 +789,19 @@ async fn register_discovered_path(
     let (track, is_new, registered_path) = upsert_path_with_snapshot(
         state,
         path,
-        moved.map(|track| track.title.clone()),
-        moved.map(|track| track.artist.clone()),
+        (
+            moved.map(|track| track.title.clone()),
+            moved.map(|track| track.artist.clone()),
+        ),
         snapshot,
         metadata,
-        previous.map(|track| track.id.clone()),
+        previous,
+        inputs,
     )
     .await?;
     if let Some(previous) = previous {
         if registered_path.is_some() {
             broadcast_track_update(state, track, &previous.id);
-        } else {
-            unregister_track(state, previous).await?;
         }
     } else if is_new {
         let filename = track.filename.clone();
@@ -518,7 +816,7 @@ async fn register_discovered_path(
     Ok(())
 }
 
-fn broadcast_track_update(state: &AppState, track: TrackDto, previous_id: &str) {
+pub(crate) fn broadcast_track_update(state: &AppState, track: TrackDto, previous_id: &str) {
     let mut payload = json!(track);
     payload["previous_id"] = json!(previous_id);
     broadcast(state, "track_updated", None, Some("info"), Some(payload));
@@ -526,7 +824,7 @@ fn broadcast_track_update(state: &AppState, track: TrackDto, previous_id: &str) 
 
 async fn read_scan_metadata(
     state: &AppState,
-    track: Option<&ScanTrack>,
+    registered: Option<(&ScanTrack, &FileSnapshot)>,
     path: &Path,
 ) -> Result<Option<MediaMetadata>> {
     match read_metadata(path).await {
@@ -541,8 +839,9 @@ async fn read_scan_metadata(
                 error = %error,
                 "skipping unparseable audio file"
             );
-            if let Some(track) = track {
-                unregister_track(state, track).await?;
+            if let Some((track, snapshot)) = registered {
+                let _guard = state.mutation_lock(format!("track:{}", track.id)).await;
+                unregister_locked(state, track, Some((path, snapshot))).await?;
             }
             Ok(None)
         }

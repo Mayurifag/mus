@@ -25,8 +25,8 @@ use crate::{
     db,
     error::AppError,
     events::broadcast,
-    files::can_write,
     models::{ConfirmDownloadRequest, MetadataResponse, UrlRequest},
+    scanner::can_write_music,
     state::AppState,
 };
 
@@ -34,7 +34,7 @@ pub async fn fetch_metadata(
     State(state): State<AppState>,
     Json(req): Json<UrlRequest>,
 ) -> Result<Json<MetadataResponse>, AppError> {
-    if !can_write(&state.music_dir).await {
+    if !can_write_music(&state).await {
         return Err(AppError::forbidden(
             "Download not available - insufficient write permissions to music directory",
         ));
@@ -80,7 +80,12 @@ pub async fn confirm_download(
     Json(req): Json<ConfirmDownloadRequest>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let final_name = generate_filename(&req.artist, &req.title, "mp3")?;
-    if fs::try_exists(state.music_dir.join(final_name)).await? {
+    let destination = state.music_dir.join(final_name);
+    if fs::try_exists(&destination).await?
+        || db::registered_track_id(&state, &destination)
+            .await?
+            .is_some()
+    {
         return Err(AppError::conflict("A file with this name already exists"));
     }
     spawn_download(
@@ -104,7 +109,7 @@ async fn spawn_download(
     url: String,
     options: DownloadOptions,
 ) -> Result<(), AppError> {
-    if !can_write(&state.music_dir).await {
+    if !can_write_music(&state).await {
         return Err(AppError::forbidden(
             "Download not available - insufficient write permissions to music directory",
         ));

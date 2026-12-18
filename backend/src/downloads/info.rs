@@ -52,6 +52,8 @@ pub(super) fn metadata_command(url: &str) -> Command {
         "--dump-json",
         "--skip-download",
         "--no-playlist",
+        "--playlist-items",
+        "1",
         "--no-check-formats",
         "--ignore-no-formats-error",
         "--socket-timeout",

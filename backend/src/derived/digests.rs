@@ -15,7 +15,7 @@ use std::{
 use crate::{
     db::TrackSource,
     error::AppError,
-    files::{file_signature, hash_audio_bytes, inode},
+    files::{hash_audio_bytes, verify_audio_source},
 };
 
 use super::StreamFile;
@@ -93,7 +93,7 @@ impl StreamDigests {
         #[cfg(unix)]
         let identity = FileIdentity::from(&metadata);
         #[cfg(not(unix))]
-        let identity = file_signature(&metadata);
+        let identity = crate::files::file_signature(&metadata);
         let hash = hash_audio_bytes(&mut file)?;
         let after = file.metadata()?;
         #[cfg(unix)]
@@ -101,7 +101,7 @@ impl StreamDigests {
             return Err(io::Error::other("Audio file changed while hashing"));
         }
         #[cfg(not(unix))]
-        if file_signature(&after) != identity {
+        if crate::files::file_signature(&after) != identity {
             return Err(io::Error::other("Audio file changed while hashing"));
         }
         file.rewind()?;
@@ -141,16 +141,7 @@ fn open_source_file(source: &TrackSource) -> Result<(File, std::fs::Metadata), A
             error.into()
         }
     })?;
-    if source
-        .inode
-        .is_some_and(|expected| inode(&metadata) != Some(expected))
-        || source
-            .file_signature
-            .as_ref()
-            .is_some_and(|expected| file_signature(&metadata) != *expected)
-    {
-        return Err(AppError::conflict("Audio file changed"));
-    }
+    verify_audio_source(&metadata, source.inode, source.file_signature.as_deref())?;
     Ok((file, metadata))
 }
 

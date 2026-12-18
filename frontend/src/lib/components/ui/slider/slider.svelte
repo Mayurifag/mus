@@ -5,6 +5,7 @@
 
   let {
     class: className,
+    label,
     value = $bindable(0),
     max = 100,
     bufferedRanges,
@@ -14,10 +15,11 @@
     ...restProps
   }: {
     class?: string;
+    label?: string;
     value?: number;
     max?: number;
     bufferedRanges?: TimeRange[];
-    onValueChange?: (value: number[]) => void;
+    onValueChange?: (value: number) => void;
     onValueCommit?: (value: number) => void;
     onpointerdown?: (event: PointerEvent) => void;
     [key: string]: unknown;
@@ -27,7 +29,7 @@
 <SliderPrimitive.Root
   type="single"
   bind:value
-  onValueChange={(v: number) => onValueChange?.([v])}
+  {onValueChange}
   {onValueCommit}
   {max}
   class={cn(
@@ -60,7 +62,8 @@
     {#each thumbItems as { index } (index)}
       <SliderPrimitive.Thumb
         {index}
-        class="border-accent/50 bg-accent focus-visible:ring-accent relative z-20 block h-4 w-4 rounded-full border opacity-0 shadow transition-opacity group-hover:opacity-100 focus-visible:ring-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+        aria-label={label}
+        class="border-accent/50 bg-accent focus-visible:ring-accent relative z-20 block h-4 w-4 rounded-full border opacity-0 shadow transition-opacity group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
       />
     {/each}
   {/snippet}

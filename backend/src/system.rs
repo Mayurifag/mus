@@ -5,12 +5,17 @@ use axum::{Json, extract::State};
 use serde_json::{Value, json};
 
 use crate::{
-    error::AppError, events, files::can_write, models::MusicDirectoryStatus,
-    process::command_output_text_with_timeout, state::AppState,
+    error::AppError,
+    events,
+    files::can_write,
+    models::MusicDirectoryStatus,
+    process::command_output_text_with_timeout,
+    scanner::{can_write_music, music_root_ready},
+    state::AppState,
 };
 
 pub async fn get_permissions(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({"can_write_music_files": can_write(&state.music_dir).await}))
+    Json(json!({"can_write_music_files": can_write_music(&state).await}))
 }
 
 pub async fn get_system_info(State(state): State<AppState>) -> Json<Value> {
@@ -39,6 +44,8 @@ async fn music_directory_status(state: &AppState) -> MusicDirectoryStatus {
         Some("Music directory is missing. Check the /app_data/music mount.".to_string())
     } else if !is_directory {
         Some("Music path exists but is not a directory.".to_string())
+    } else if !music_root_ready(state).await.unwrap_or(false) {
+        Some("Cannot verify the library. Check the /app_data/music mount.".to_string())
     } else {
         None
     };
@@ -48,7 +55,7 @@ async fn music_directory_status(state: &AppState) -> MusicDirectoryStatus {
         exists,
         is_directory,
         is_empty,
-        can_write: can_write(&state.music_dir).await,
+        can_write: warning.is_none() && can_write(&state.music_dir).await,
         warning,
     }
 }

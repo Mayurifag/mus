@@ -4,7 +4,7 @@ import { handleApiResponse } from "$lib/utils/apiUtils";
 
 export async function fetchPlayerState(
   fetchFn: typeof fetch = fetch,
-): Promise<PlayerState> {
+): Promise<PlayerState | null> {
   const defaultState: PlayerState = {
     current_track_id: null,
     progress_seconds: 0,
@@ -20,7 +20,7 @@ export async function fetchPlayerState(
     return await handleApiResponse<PlayerState>(response);
   } catch (error) {
     console.error("Error in fetchPlayerState:", error);
-    return defaultState;
+    return null;
   }
 }
 

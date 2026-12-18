@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import "@testing-library/jest-dom/vitest";
 import DownloadManager from "./DownloadManager.svelte";
@@ -29,6 +29,10 @@ function renderDownload() {
 }
 
 describe("download metadata review", () => {
+  beforeAll(async () => {
+    await import("./TrackMetadataModal.svelte");
+  });
+
   beforeEach(() => {
     downloadStore.reset();
     trackStore.reset();
@@ -332,6 +336,36 @@ describe("download metadata review", () => {
     await waitFor(() => expect(get(downloadStore).state).toBe("idle"));
     expect(input).toHaveValue("https://youtu.be/dQw4w9WgXcQ");
     log.mockRestore();
+  });
+
+  it("keeps the local review when another client finishes a download", async () => {
+    const url = "https://example.invalid/local";
+    renderDownload();
+    await fireEvent.input(
+      screen.getByPlaceholderText("Enter YouTube URL or other supported link"),
+      { target: { value: url } },
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await fireEvent.input(await screen.findByLabelText("Title"), {
+      target: { value: "Local edit" },
+    });
+    for (const action_key of ["download_started", "download_completed"]) {
+      handleMusEvent({
+        action_key,
+        action_payload: { job_id: "another-client" },
+        message_to_show: null,
+        message_level: null,
+      });
+    }
+    expect(get(downloadStore).state).toBe("awaiting_review");
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(apiClient.confirmDownload).toHaveBeenCalledWith(
+      url,
+      "Local edit",
+      "Artist",
+      undefined,
+      ["ai-cover"],
+    );
   });
 
   it("keeps a failed URL when another client starts a download", async () => {

@@ -15,7 +15,7 @@ use crate::{
     audio_names::{generate_filename, normalize_artists, normalize_text},
     db,
     files::audio_paths,
-    scanner::upsert_path,
+    scanner::{music_root_ready, upsert_path},
     state::AppState,
 };
 
@@ -104,11 +104,13 @@ pub(super) async fn run_download_inner(
     media_result?;
     let jpeg_path = artwork_result?;
     let directory = tmp.to_path_buf();
-    let downloaded = tokio::task::spawn_blocking(move || audio_paths(&directory))
+    let mut files = tokio::task::spawn_blocking(move || audio_paths(&directory))
         .await??
-        .into_iter()
+        .into_iter();
+    let downloaded = files
         .next()
         .ok_or_else(|| anyhow!("Downloaded file not found"))?;
+    anyhow::ensure!(files.next().is_none(), "Expected a single downloaded track");
     let final_name = match (&title, &artist) {
         (Some(title), Some(artist)) => generate_filename(artist, title, "mp3")?,
         _ => downloaded
@@ -118,7 +120,20 @@ pub(super) async fn run_download_inner(
             .to_string(),
     };
     let mut final_path = state.music_dir.join(final_name);
+    let _scan = state
+        .shutdown
+        .run_until_cancelled(state.mutation_lock("scanner".into()))
+        .await
+        .context("download interrupted before publication")?;
     let started = Instant::now();
+    anyhow::ensure!(
+        db::registered_track_id(state, &final_path).await?.is_none(),
+        "A file with this name already exists"
+    );
+    anyhow::ensure!(
+        music_root_ready(state).await?,
+        "music directory changed during download"
+    );
     publish::publish_download(
         &downloaded,
         tmp,
@@ -134,7 +149,7 @@ pub(super) async fn run_download_inner(
     );
     let published_metadata = fs::metadata(&final_path).await?;
     let started = Instant::now();
-    let (track, accepted_path) = upsert_path(state, &final_path, title, artist).await?;
+    let (track, accepted_path) = upsert_path(state, &final_path, title, artist, None).await?;
     let registered = db::get_track(state, &track.id)
         .await?
         .ok_or_else(|| anyhow!("downloaded track disappeared during registration"))?;
@@ -208,6 +223,8 @@ pub(super) fn download_command(url: &str, tmp: &Path, embed_thumbnail: bool) -> 
         "--retries",
         "10",
         "--no-playlist",
+        "--playlist-items",
+        "1",
         "--",
         url,
     ])

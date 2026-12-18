@@ -96,6 +96,9 @@ describe("streamPreloadService", () => {
     const baseState: TrackState = {
       tracks,
       tracksLoading: false,
+      queueIds: [],
+      queueBackIds: [],
+      searchShuffle: null,
       currentTrackId: tracks[0].id,
       playHistoryIds: [tracks[0].id],
       historyPosition: 0,

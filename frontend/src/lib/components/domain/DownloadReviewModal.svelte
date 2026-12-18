@@ -18,17 +18,15 @@
     artworkUrl?: string,
   ) {
     const url = $downloadStore.url;
-    if (!url) return;
+    if (!url) throw new Error("Missing download URL");
     confirming = true;
+    downloadStore.beginConfirmation($downloadStore);
     try {
       await confirmDownload(url, title, artist, artworkUrl, tags);
       downloadStore.confirm(url);
-      if ($downloadStore.state === "awaiting_review")
-        downloadStore.startDownload();
       open = false;
     } catch (error) {
-      if (!open && $downloadStore.state === "awaiting_review")
-        downloadStore.reset();
+      downloadStore.cancelConfirmation(open);
       throw error;
     } finally {
       confirming = false;

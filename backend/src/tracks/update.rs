@@ -5,7 +5,6 @@ use axum::{
     extract::{Path as AxumPath, State},
 };
 use serde_json::{Value, json};
-use tokio::fs;
 
 use crate::{
     artwork::download_artwork_as_jpeg,
@@ -13,12 +12,10 @@ use crate::{
     derived::delete_track_derived_files,
     error::AppError,
     events::broadcast,
-    files::{can_write, file_content_hash, file_signature, inode},
-    media::{
-        AudioUpdate, extract_cover, prepare_audio_update, read_cut_source, read_metadata,
-        validate_cut,
-    },
-    models::{TrackDto, TrackUpdate},
+    files::{file_signature, inode},
+    media::{AudioUpdate, extract_cover, prepare_audio_update, read_cut_source, validate_cut},
+    models::{Track, TrackDto, TrackUpdate},
+    scanner::can_write_music,
     state::AppState,
     time::{now, system_time_secs},
 };
@@ -30,8 +27,10 @@ pub async fn update_track(
     AxumPath(id): AxumPath<String>,
     Json(update): Json<TrackUpdate>,
 ) -> Result<Json<Value>, AppError> {
-    if !can_write(&state.music_dir).await {
-        return Err(AppError::forbidden("Music directory is read-only"));
+    if !can_write_music(&state).await {
+        return Err(AppError::forbidden(
+            "Music directory is read-only or unavailable",
+        ));
     }
     let track = get_track(&state, &id)
         .await?
@@ -93,13 +92,12 @@ async fn apply_track_update(
     let mut track = get_track(state, id)
         .await?
         .ok_or_else(|| AppError::not_found("Track not found"))?;
-    let old_id = track.id.clone();
     let plan = UpdatePlan::new(state, &track, &update).await?;
     let only_tags_changed = !plan.changes_audio(&update) && plan.tags_changed;
     let UpdatePlan {
         title: new_title,
         artist: new_artist,
-        path: mut new_path,
+        path: new_path,
         tags: new_tags,
         metadata_changed,
         finalize_tags,
@@ -107,23 +105,22 @@ async fn apply_track_update(
         ..
     } = plan;
     let artwork_url = update.artwork_url.filter(|url| !url.trim().is_empty());
-    let cache_dir = state.data_dir.join(".cache");
     if only_tags_changed {
         track.tags = db::set_track_tags(state, &track.id, &new_tags, finalize_tags).await?;
         return Ok(track.into());
     }
 
     let jpeg_path = if let Some(artwork_url) = artwork_url {
-        Some(download_artwork_as_jpeg(&artwork_url, &cache_dir).await?)
+        Some(download_artwork_as_jpeg(&artwork_url, &state.data_dir.join(".cache")).await?)
     } else {
         None
     };
 
     let target_path =
         (rename_file && new_path != Path::new(&track.file_path)).then_some(new_path.as_path());
-    let prepared = prepare_audio_update(
-        Path::new(&track.file_path),
-        &cache_dir,
+    let updated = publish_track_edit(
+        state,
+        track,
         AudioUpdate {
             title: metadata_changed.then_some(new_title.as_str()),
             artist: metadata_changed.then_some(new_artist.as_str()),
@@ -133,55 +130,106 @@ async fn apply_track_update(
             update_mtime: true,
             remove_section: update.remove_section,
         },
+        Some((&new_tags, finalize_tags)),
     )
     .await?;
-    let content_hash = if let Some(path) = prepared.staged_path() {
-        let path = path.to_path_buf();
-        let hash = tokio::task::spawn_blocking(move || file_content_hash(&path))
-            .await
-            .map_err(anyhow::Error::from)??;
-        if hash != old_id && get_track(state, &hash).await?.is_some() {
-            return Err(AppError::conflict(
-                "This edit would duplicate another track",
-            ));
+    updated
+        .map(Into::into)
+        .ok_or_else(|| AppError::conflict("This edit would duplicate another track"))
+}
+
+pub(crate) async fn publish_track_edit(
+    state: &AppState,
+    mut track: Track,
+    update: AudioUpdate<'_>,
+    tag_changes: Option<(&[String], bool)>,
+) -> anyhow::Result<Option<Track>> {
+    if let Some(title) = update.title {
+        title.clone_into(&mut track.title);
+    }
+    if let Some(artist) = update.artist {
+        artist.clone_into(&mut track.artist);
+    }
+    let cache_dir = state.data_dir.join(".cache");
+    let renamed = update
+        .target_path
+        .is_some_and(|path| path != Path::new(&track.file_path));
+    let prepared = prepare_audio_update(Path::new(&track.file_path), &cache_dir, update).await?;
+    let old_id = track.id.clone();
+    let publication = if let Some(hash) = prepared.staged_hash().await? {
+        let guard = state.publication_lock(&hash).await;
+        if hash != old_id && db::get_track_source(state, &hash).await?.is_some() {
+            return Ok(None);
         }
-        Some(hash)
+        track.id = hash;
+        Some(guard)
     } else {
         None
     };
-    let update_result = prepared.publish().await?;
-    drop(jpeg_path);
-    new_path = update_result.path;
-
-    track.file_path = new_path.to_string_lossy().to_string();
-    track.title = new_title;
-    track.artist = new_artist;
-    if update.remove_section.is_some() {
-        track.duration = read_metadata(&new_path).await?.duration;
+    let content_changed = publication.is_some();
+    if !content_changed && !renamed {
+        prepared
+            .publish(track.inode, track.file_signature.as_deref())
+            .await?;
+        track.tags = save_track(state, &old_id, &track, tag_changes).await?;
+        return Ok(Some(track));
     }
-    let file_meta = fs::metadata(&new_path).await?;
-    if update_result.changed {
-        track.updated_at = file_meta
-            .modified()
-            .ok()
-            .and_then(system_time_secs)
-            .unwrap_or_else(now);
+    if let Some(duration) = prepared.cut_duration {
+        track.duration = duration;
     }
-    track.inode = inode(&file_meta);
-    track.file_signature = Some(file_signature(&file_meta));
-    if let Some(content_hash) = content_hash {
-        track.id = content_hash;
-    }
-    if old_id != track.id {
-        delete_track_derived_files(state, &old_id).await;
-    }
-    if update_result.content_changed {
-        let cover = extract_cover(&new_path, &state.covers_dir, &track.id)
+    let published = prepared
+        .publish_for_edit(
+            track.inode,
+            track.file_signature.as_deref(),
+            (content_changed || track.file_signature.is_some()).then_some(track.id.as_str()),
+        )
+        .await?;
+    track.file_path = published.path.to_string_lossy().into_owned();
+    track.updated_at = published
+        .metadata
+        .modified()
+        .ok()
+        .and_then(system_time_secs)
+        .unwrap_or_else(now);
+    track.inode = inode(&published.metadata);
+    track.file_signature = Some(file_signature(&published.metadata));
+    if content_changed {
+        let cover = extract_cover(&published.path, &state.covers_dir, &track.id)
             .await
             .unwrap_or_default();
         track.has_cover = cover.is_some();
         track.cover_thumbhash = cover.and_then(|cover| cover.thumbhash);
     }
-    track.tags = save_track(state, &old_id, &track, Some((&new_tags, finalize_tags))).await?;
-    Ok(track.into())
+    match save_track(state, &old_id, &track, tag_changes).await {
+        Ok(tags) => {
+            published.commit();
+            track.tags = tags;
+        }
+        Err(error) => {
+            let (error, restored) =
+                tokio::task::spawn_blocking(move || published.rollback(error)).await?;
+            if old_id != track.id {
+                delete_track_derived_files(state, &track.id).await;
+            }
+            if let Some(metadata) = restored
+                && let Err(refresh) = db::save_track_fingerprint(
+                    state,
+                    &old_id,
+                    inode(&metadata),
+                    &file_signature(&metadata),
+                )
+                .await
+            {
+                let message = format!(
+                    "{error}. Restored audio but could not refresh its fingerprint: {refresh}"
+                );
+                return Err(error.context(message));
+            }
+            return Err(error);
+        }
+    }
+    if old_id != track.id {
+        delete_track_derived_files(state, &old_id).await;
+    }
+    Ok(Some(track))
 }

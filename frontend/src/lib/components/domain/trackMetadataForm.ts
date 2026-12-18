@@ -35,6 +35,16 @@ function oneEditApart(left: string, right: string): boolean {
   return edits + Number(i < a.length || j < b.length) <= 1;
 }
 
+export function artistCreditCounts(tracks: Track[]) {
+  const counts = new Map<string, number>();
+  for (const { artist } of tracks) {
+    for (const name of new Set(parseArtists(artist))) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  return Object.fromEntries(counts);
+}
+
 export function artistSuggestions(
   value: string,
   counts: Record<string, number>,
