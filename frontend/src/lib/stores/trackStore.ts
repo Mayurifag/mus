@@ -123,8 +123,15 @@ function reconcileLibrary(
       next.currentTrackId = upcomingTrackId(next) ?? fallback;
       next.queueBackIds = [];
     } else {
+      const results = state.searchShuffle?.ids;
+      const current = results?.indexOf(state.currentTrackId) ?? -1;
       next.currentTrackId =
-        order.queueIds.shift() ?? order.searchShuffle?.ids[0] ?? fallback;
+        order.queueIds.shift() ??
+        results?.find(
+          (id, i) => i > current && trackIndex(tracks, id) !== -1,
+        ) ??
+        order.searchShuffle?.ids[0] ??
+        fallback;
     }
     if (!next.currentTrackId) return { ...next, ...selection(null) };
     position = history.indexOf(next.currentTrackId);

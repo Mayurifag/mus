@@ -469,6 +469,26 @@ describe("trackStore", () => {
     expect(get(trackStore).currentTrackId).toBe(next);
   });
 
+  it.each(["deletion", "refresh"])(
+    "continues shuffled results when a %s removes the current song",
+    (event) => {
+      trackStore.setTracks(mockTracks);
+      trackStore.shuffleResults("Track", [0, 1, 2]);
+      const first = get(trackStore).currentTrackId;
+      trackStore.nextTrack();
+      const current = get(trackStore).currentTrack;
+      if (!current) throw new Error("Missing shuffled track");
+      const next = getNextTrackForPreload(get(trackStore));
+
+      if (event === "deletion") trackStore.deleteTrack(current.id);
+      else
+        trackStore.setTracks(mockTracks.filter((track) => track !== current));
+      expect(get(trackStore).currentTrack).toBe(next);
+      trackStore.nextTrack();
+      expect(get(trackStore).currentTrackId).toBe(first);
+    },
+  );
+
   it.each([false, true])(
     "keeps a shuffled result set independent of library shuffle (%s) and live edits",
     (shuffle) => {

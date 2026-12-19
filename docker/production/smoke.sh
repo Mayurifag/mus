@@ -1,27 +1,29 @@
 #!/bin/sh
 set -eu
 
-docker image inspect mus:latest >/dev/null
-docker rm -f mus-smoke-test 2>/dev/null || true
 music=$(mktemp -d)
-trap 'docker rm -f mus-smoke-test >/dev/null 2>&1 || true; rm -rf "$music"' EXIT
+container=
+cleanup() {
+  if [ -n "$container" ]; then
+    docker rm -fv "$container" >/dev/null
+  fi
+  rm -rf "$music"
+}
+trap cleanup EXIT
 cp -R e2e/original/. "$music"
-docker run -d --name mus-smoke-test -p 127.0.0.1:4125:8000 \
+container=$(docker create --pull=never -p 127.0.0.1::8000 \
   --security-opt no-new-privileges:true \
   -v "$music:/app_data/music:rw" \
-  mus:latest >/dev/null
+  mus:latest)
+docker start "$container" >/dev/null
 
-base=http://localhost:4125
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-  curl -fsS "$base/api/healthcheck.json" >/dev/null 2>&1 && break
-  sleep 2
-  if [ "$attempt" = 10 ]; then
-    docker logs mus-smoke-test
-    exit 1
-  fi
-done
+base=http://$(docker port "$container" 8000)
+if ! curl -fsS --retry 9 --retry-all-errors --retry-delay 2 --max-time 5 \
+  "$base/api/healthcheck.json" >/dev/null; then
+  docker logs "$container"
+  exit 1
+fi
 
-curl -fsS "$base/api/healthcheck.json" >/dev/null
 curl -fsSI "$base/" >/dev/null
 curl -fsSI "$base/some/spa/route" >/dev/null
 curl -fsS "$base/api/v1/tracks" >/dev/null

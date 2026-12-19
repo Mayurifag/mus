@@ -87,7 +87,7 @@ impl PublishedFile {
     fn restore(&mut self) -> Result<fs::Metadata> {
         self.validate_hash()?;
         if self.path != self.original {
-            move_path_and_touch(&self.path, &self.original, None)?;
+            move_path(&self.path, &self.original)?;
             self.path.clone_from(&self.original);
             self.metadata = self.file.metadata()?;
             self.validate_hash()?;
@@ -195,7 +195,7 @@ pub(super) fn publish_file(
         published
             .verify()
             .map_err(|error| published.retain_backup(error))?;
-        if let Err(error) = move_path_and_touch(original, destination, None) {
+        if let Err(error) = move_path(original, destination) {
             return Err(published.rollback(error).0);
         }
         published.path = destination.to_path_buf();
@@ -239,31 +239,12 @@ pub(super) fn publish_updated_file(
     Ok(())
 }
 
-pub(super) fn move_path_and_touch(
-    source: &Path,
-    destination: &Path,
-    modified: Option<SystemTime>,
-) -> Result<()> {
-    // OpenCloud watches CLOSE_WRITE, not timestamp-only ATTRIB events. Keep a writable
-    // handle until the final path and mtime are visible, including a rename without byte edits.
-    let _write_notification = modified
-        .map(|_| fs::OpenOptions::new().write(true).open(source))
-        .transpose()?;
-    if source == destination {
-        if let Some(modified) = modified {
-            fs::set_times(destination, fs::FileTimes::new().set_modified(modified))?;
-        }
-        return Ok(());
-    }
-    if path_exists_as_different_file(source, destination)? {
-        return Err(anyhow!("A file with this name already exists"));
-    }
+fn move_path(source: &Path, destination: &Path) -> Result<()> {
     #[cfg(test)]
     tests::create_competing_destination();
     let result = match rename_without_replace(source, destination) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            copy_without_replace(source, destination, modified)
-                .and_then(|()| fs::remove_file(source))
+            copy_without_replace(source, destination).and_then(|()| fs::remove_file(source))
         }
         result => result,
     };
@@ -272,17 +253,11 @@ pub(super) fn move_path_and_touch(
             // A rename between existing aliases was a no-op with fs::rename.
             // Never retry an overwriting rename, even after proving identity.
             if paths_are_same_entry(source, destination)? {
-                if let Some(modified) = modified {
-                    fs::set_times(source, fs::FileTimes::new().set_modified(modified))?;
-                }
                 return Ok(());
             }
             return Err(anyhow::Error::new(error).context("A file with this name already exists"));
         }
         return Err(error.into());
-    }
-    if let Some(modified) = modified {
-        fs::set_times(destination, fs::FileTimes::new().set_modified(modified))?;
     }
     Ok(())
 }
@@ -314,20 +289,14 @@ fn write_file(input: &mut fs::File, output: &mut fs::File) -> Result<()> {
     Ok(())
 }
 
-fn copy_without_replace(
-    source: &Path,
-    destination: &Path,
-    modified: Option<SystemTime>,
-) -> io::Result<()> {
+fn copy_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
     let mut input = fs::File::open(source)?;
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)?;
     if let Err(error) = io::copy(&mut input, &mut output).and_then(|_| {
-        if let Some(modified) = modified {
-            output.set_modified(modified)?;
-        }
+        output.set_modified(input.metadata()?.modified()?)?;
         output.sync_all()
     }) {
         let _ = fs::remove_file(destination);
@@ -361,6 +330,20 @@ mod tests {
 
     const COMPETING_BYTES: &[u8] = b"competing file";
 
+    fn publish_move(source: &Path, destination: &Path, modified: Option<SystemTime>) -> Result<()> {
+        publish_file(
+            None,
+            source,
+            destination,
+            modified,
+            source.parent().unwrap(),
+            fs::metadata(source)?,
+            None,
+        )?
+        .commit();
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn rename_emits_close_write_with_the_final_path_and_timestamp() {
@@ -382,7 +365,7 @@ mod tests {
             .watch(directory.path(), RecursiveMode::NonRecursive)
             .unwrap();
         let modified = SystemTime::now();
-        move_path_and_touch(&source, &destination, Some(modified)).unwrap();
+        publish_move(&source, &destination, Some(modified)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let event = receive
@@ -545,7 +528,7 @@ mod tests {
         fs::write(&source, b"original").unwrap();
         let _race = create_before_rename(&destination);
 
-        let error = move_path_and_touch(&source, &destination, None).unwrap_err();
+        let error = publish_move(&source, &destination, None).unwrap_err();
         assert_eq!(error.to_string(), "A file with this name already exists");
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&destination).unwrap(), COMPETING_BYTES);
@@ -600,7 +583,7 @@ mod tests {
 
         for target in [&source, &absent] {
             symlink(target, &destination).unwrap();
-            let error = move_path_and_touch(&source, &destination, None).unwrap_err();
+            let error = publish_move(&source, &destination, None).unwrap_err();
             assert_eq!(error.to_string(), "A file with this name already exists");
             assert_eq!(fs::read(&source).unwrap(), b"original");
             assert_eq!(fs::read_link(&destination).unwrap(), *target);
@@ -621,7 +604,7 @@ mod tests {
         let original_inode = fs::metadata(&source).unwrap().ino();
         let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
 
-        move_path_and_touch(&source, &destination, Some(modified)).unwrap();
+        publish_move(&source, &destination, Some(modified)).unwrap();
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&destination).unwrap(), b"original");
         assert_eq!(fs::metadata(&source).unwrap().ino(), original_inode);
@@ -719,7 +702,7 @@ mod tests {
         fs::write(&source, b"original").unwrap();
         let _race = create_before_rename(&destination);
 
-        let error = move_path_and_touch(&source, &destination, None).unwrap_err();
+        let error = publish_move(&source, &destination, None).unwrap_err();
         assert_eq!(error.to_string(), "A file with this name already exists");
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&destination).unwrap(), COMPETING_BYTES);
@@ -740,9 +723,14 @@ mod tests {
         let destination = destination_directory.path().join("destination.mp3");
         fs::write(&source, b"original").unwrap();
 
-        move_path_and_touch(&source, &destination, None).unwrap();
+        let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        publish_move(&source, &destination, Some(modified)).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(&destination).unwrap(), b"original");
+        assert_eq!(
+            fs::metadata(&destination).unwrap().modified().unwrap(),
+            modified
+        );
     }
 
     #[test]
@@ -752,7 +740,7 @@ mod tests {
         let destination = directory.path().join("destination.mp3");
         fs::write(&source, b"original").unwrap();
 
-        move_path_and_touch(&source, &destination, None).unwrap();
+        publish_move(&source, &destination, None).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(&destination).unwrap(), b"original");
     }
@@ -792,7 +780,7 @@ mod tests {
             fs::metadata(&destination).unwrap().modified().unwrap()
         );
 
-        let error = move_path_and_touch(&source, &destination, None).unwrap_err();
+        let error = publish_move(&source, &destination, None).unwrap_err();
         assert_eq!(error.to_string(), "A file with this name already exists");
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&destination).unwrap(), b"existing");
