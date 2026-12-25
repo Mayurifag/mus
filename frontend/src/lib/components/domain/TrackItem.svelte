@@ -43,6 +43,8 @@
   const trackTitle = $derived(displayTrackTitle(track));
   const coverUrl = $derived(track.has_cover ? track.cover_small_url : null);
   const trackCategories = $derived(trackCategoryNames(track));
+  const actionClass =
+    "hover:bg-muted hover:text-foreground focus-visible:ring-ring grid size-10 cursor-pointer place-items-center rounded-md focus-visible:ring-2 focus-visible:outline-none sm:size-9";
 
   function playTrack() {
     if (!isSelected || !audioService) {
@@ -123,14 +125,16 @@
     {/if}
   </div>
 
-  <span class="text-muted-foreground shrink-0 text-sm">
+  <span
+    class="text-muted-foreground shrink-0 text-sm tabular-nums md:order-last"
+  >
     {formatDuration(track.duration)}
   </span>
 
-  <div class="text-muted-foreground relative flex shrink-0">
+  <div class="track-actions text-muted-foreground relative flex shrink-0">
     <button
       type="button"
-      class="hover:bg-muted hover:text-foreground grid size-10 cursor-pointer place-items-center rounded-md sm:size-9"
+      class={actionClass}
       aria-label="Play next"
       title="Play next"
       onclick={() => trackStore.enqueue(track.id, "next")}
@@ -139,24 +143,31 @@
     </button>
     <button
       type="button"
-      class="hover:bg-muted hover:text-foreground grid size-10 cursor-pointer place-items-center rounded-md sm:size-9"
+      class={actionClass}
       aria-label="Add to queue"
       title="Add to queue"
       onclick={() => trackStore.enqueue(track.id, "last")}
     >
       <ListPlus class="size-5" />
     </button>
+    {#if $permissionsStore.can_write_music_files}
+      <button
+        type="button"
+        class="{actionClass} max-md:hidden"
+        aria-label="Edit track"
+        title="Edit track"
+        onclick={() => onEdit?.(track)}
+      >
+        <Pencil class="size-5" />
+      </button>
+    {/if}
   </div>
-
-  {#if $permissionsStore.can_write_music_files}
-    <button
-      type="button"
-      class="text-muted-foreground icon-glow-effect relative hidden rounded-md p-1 transition-colors md:block"
-      onclick={() => onEdit?.(track)}
-      aria-label="Edit track"
-      title="Edit"
-    >
-      <Pencil class="h-5 w-5" />
-    </button>
-  {/if}
 </div>
+
+<style>
+  @media (hover: hover) and (pointer: fine) {
+    [data-track-row]:not(:hover, :has(:focus-visible)) .track-actions {
+      opacity: 0;
+    }
+  }
+</style>
