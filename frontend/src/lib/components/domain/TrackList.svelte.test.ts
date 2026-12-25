@@ -144,6 +144,49 @@ describe("TrackList", () => {
     expect(scroll).toHaveBeenCalled();
   });
 
+  it("finds new matches when typing completes an alias or changes keyboard layout", async () => {
+    trackStore.setTracks([
+      { ...track, artist: "Тату" },
+      { ...track, id: "2", title: "/z" },
+    ]);
+    render(TrackList);
+    const [artist, title] = screen.getAllByTestId("track-item");
+    searchText.set("t a t");
+    await tick();
+    expect(artist).not.toBeVisible();
+    searchText.set("t a t u");
+    await tick();
+    expect(artist).toBeVisible();
+    searchText.set(".");
+    await tick();
+    expect(title).not.toBeVisible();
+    searchText.set(".я");
+    await tick();
+    expect(title).toBeVisible();
+  });
+
+  it("restores excluded matches after clearing a filter and shortening the query", async () => {
+    trackStore.setTracks([
+      { ...track, title: "Sunrise" },
+      { ...track, id: "2", title: "Sunset", artist: "Other" },
+    ]);
+    render(TrackList);
+    searchText.set("sun");
+    await tick();
+    trackStore.setArtistFilter("Artist");
+    await tick();
+    expect(screen.queryByText("Sunset")).not.toBeInTheDocument();
+    trackStore.clearArtistFilter();
+    await tick();
+    expect(screen.getByText("Sunset")).toBeVisible();
+    searchText.set("sunr");
+    await tick();
+    expect(screen.getByText("Sunset")).not.toBeVisible();
+    searchText.set("sun");
+    await tick();
+    expect(screen.getByText("Sunset")).toBeVisible();
+  });
+
   it("shuffles only matching aliases even after the search is cleared", async () => {
     using scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     trackStore.setTracks([

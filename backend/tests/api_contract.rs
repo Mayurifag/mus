@@ -32,6 +32,20 @@ struct TestApp {
 }
 
 impl TestApp {
+    async fn revalidate_tracks(&self, uri: &str, etag: &str) -> axum::response::Response {
+        self.router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::IF_NONE_MATCH, etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
     fn new() -> Self {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path().to_path_buf();
@@ -575,6 +589,72 @@ async fn cors_preflight_does_not_allow_unknown_origin() {
             .headers()
             .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn library_validator_tracks_committed_rows_tags_and_order() {
+    let app = TestApp::new();
+    let uri = "/api/v1/tracks";
+    app.insert_track(TRACK_ID, "A", "Artist", "a.mp3", false, "COMPLETE");
+    app.insert_track(OTHER_TRACK_ID, "B", "Artist", "b.mp3", false, "COMPLETE");
+    let initial = app.get_with_gzip(uri).await;
+    let mut etag = initial.headers()[header::ETAG].to_str().unwrap().to_owned();
+    assert_eq!(initial.headers()[header::CACHE_CONTROL], "no-store");
+    app.state
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO playerstate (id) VALUES (1);
+             BEGIN; DELETE FROM track; ROLLBACK;",
+        )
+        .unwrap();
+    let same = app.revalidate_tracks(uri, &etag).await;
+    assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(same.headers()[header::ETAG], etag);
+    assert!(to_bytes(same.into_body(), 0).await.unwrap().is_empty());
+    let filtered = app
+        .revalidate_tracks("/api/v1/tracks?category=ost", &etag)
+        .await;
+    assert_eq!(body_json(filtered).await, json!([]));
+    for sql in [
+        "UPDATE track SET title = 'Edited' WHERE title = 'A'",
+        "INSERT INTO track_tag SELECT track.id,tag.id FROM track,tag WHERE title='Edited' AND name='ost'",
+        "UPDATE tag SET display_name='Original' WHERE name='ost'",
+        "UPDATE track SET rowid=3 WHERE title='Edited'",
+        "DELETE FROM track_tag",
+        "DELETE FROM track WHERE title='B'",
+        "INSERT INTO track(id,title,artist,duration,file_path,added_at) VALUES ('c','C','Artist',1,'c.mp3',1)",
+    ] {
+        app.state.db.lock().unwrap().execute_batch(sql).unwrap();
+        let changed = app.revalidate_tracks(uri, &etag).await;
+        assert_eq!(changed.status(), StatusCode::OK, "{sql}");
+        let next = changed.headers()[header::ETAG].to_str().unwrap();
+        assert_ne!(etag, next, "{sql}");
+        etag = next.to_owned();
+        let expected = app.request(Method::GET, uri, Body::empty()).await;
+        assert_eq!(body_json(changed).await, body_json(expected).await);
+    }
+}
+
+#[tokio::test]
+async fn library_validator_expires_when_the_database_reopens() {
+    let app = TestApp::new();
+    let path = app._tmp.path().join("test.db");
+    let reopen = || {
+        let mut conn = Connection::open(&path).unwrap();
+        mus_backend::db::init_db(&mut conn).unwrap();
+        *app.state.db.lock().unwrap() = conn;
+    };
+    reopen();
+    let uri = "/api/v1/tracks";
+    let initial = app.request(Method::GET, uri, Body::empty()).await;
+    let etag = initial.headers()[header::ETAG].to_str().unwrap();
+    reopen();
+    assert_eq!(
+        app.revalidate_tracks(uri, etag).await.status(),
+        StatusCode::OK
     );
 }
 

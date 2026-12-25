@@ -1,4 +1,5 @@
 import { toast } from "svelte-sonner";
+import { get } from "svelte/store";
 import { createTrackWithUrls, fetchTracks } from "./trackClient";
 import {
   closeTrackUpdateEvents,
@@ -7,11 +8,22 @@ import {
 import { trackStore } from "$lib/stores/trackStore";
 import { downloadStore } from "$lib/stores/downloadStore";
 import { ytDlpVersionStore } from "$lib/stores/systemStore";
-import type { MusEvent } from "$lib/types";
+import type { MusEvent, Track } from "$lib/types";
 
 let refresh: { stale: boolean } | null = null;
+const batchWindowMs = 16;
+const maxBatchSize = 100;
+const additions: Track[] = [];
+let batchTimer: ReturnType<typeof setTimeout>;
+
+function flushAdditions() {
+  if (!additions.length) return;
+  clearTimeout(batchTimer);
+  trackStore.addTracks(additions.splice(0));
+}
 
 export function handleMusEvent(payload: MusEvent): void {
+  if (payload.action_key !== "track_added") flushAdditions();
   if (payload.message_to_show) {
     const toastType = payload.message_level || "info";
     toast[toastType](payload.message_to_show);
@@ -21,8 +33,10 @@ export function handleMusEvent(payload: MusEvent): void {
     case "track_added":
       if (payload.action_payload) {
         if (refresh) refresh.stale = true;
-        const track = createTrackWithUrls(payload.action_payload);
-        trackStore.addTrack(track);
+        additions.push(createTrackWithUrls(payload.action_payload));
+        if (additions.length === 1)
+          batchTimer = setTimeout(flushAdditions, batchWindowMs);
+        if (additions.length >= maxBatchSize) flushAdditions();
       }
       break;
     case "track_updated":
@@ -78,10 +92,17 @@ async function syncTracks(): Promise<void> {
   const request = { stale: false };
   refresh = request;
   do {
+    flushAdditions();
     request.stale = false;
     try {
-      const tracks = await fetchTracks();
-      if (refresh === request && !request.stale) trackStore.setTracks(tracks);
+      const snapshot = await fetchTracks({ etag: get(trackStore).tracksEtag });
+      if (refresh !== request || request.stale) continue;
+      if (snapshot) trackStore.setTracks(snapshot.tracks, snapshot.etag);
+      else {
+        const { currentTrackId, tracks } = get(trackStore);
+        if (!currentTrackId && tracks.length)
+          trackStore.setCurrentTrackIndex(0);
+      }
     } catch (error) {
       console.error("Failed to sync tracks", error);
     }
@@ -91,11 +112,13 @@ async function syncTracks(): Promise<void> {
 
 export function initEventHandlerService() {
   connectTrackUpdateEvents(handleMusEvent, () => {
+    flushAdditions();
     downloadStore.onConnect();
     void syncTracks();
   });
   return () => {
     refresh = null;
     closeTrackUpdateEvents();
+    flushAdditions();
   };
 }

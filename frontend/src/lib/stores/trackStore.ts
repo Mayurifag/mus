@@ -1,6 +1,6 @@
 import { derived, writable } from "svelte/store";
 import type { Track } from "$lib/types";
-import { trackIndex } from "$lib/stores/trackNavigation";
+import { trackIndex, withUpdatedTrack } from "$lib/stores/trackNavigation";
 import { playbackStep, shuffledIds, upcomingTrackId } from "./playbackOrder";
 import { artistName, artistNames } from "$lib/artistAliases";
 import { trackCategoryNames } from "$lib/utils/categoryMarkers";
@@ -22,6 +22,7 @@ export interface TrackState {
 }
 
 interface TrackStoreState extends TrackState {
+  readonly tracksEtag: string | null;
   readonly currentTrackIndex: number | null;
   readonly currentTrack: Track | null;
   readonly playHistory: Track[];
@@ -53,7 +54,9 @@ function reconcileOrder(
     ids
       .map((id) => (id === previousId && newId ? newId : id))
       .filter((id) => trackIndex(tracks, id) !== -1);
-  const ids = state.searchShuffle && reconcile(state.searchShuffle.ids);
+  let ids = state.searchShuffle && reconcile(state.searchShuffle.ids);
+  if (ids && newId && trackIndex(state.tracks, newId) !== -1)
+    ids = [...new Set(ids)];
   return {
     queueIds: reconcile(state.queueIds),
     queueBackIds: reconcile(state.queueBackIds),
@@ -96,11 +99,7 @@ function sameTrack(a: Track, b: Track) {
   );
 }
 
-function reconcileLibrary(
-  state: TrackState,
-  tracks: Track[],
-  fallback: string | null,
-): TrackState {
+function applySnapshot(state: TrackState, tracks: Track[]): TrackState {
   if (
     !state.tracksLoading &&
     state.currentTrackId &&
@@ -108,6 +107,24 @@ function reconcileLibrary(
     tracks.every((track, i) => sameTrack(track, state.tracks[i]))
   )
     return state;
+  const library = state.tracks.length
+    ? tracks.map((track) => {
+        const previous = state.tracks[trackIndex(state.tracks, track.id)];
+        return previous && sameTrack(previous, track) ? previous : track;
+      })
+    : tracks;
+  return reconcileLibrary(
+    state,
+    library,
+    state.currentTrackId ? null : (library[0]?.id ?? null),
+  );
+}
+
+function reconcileLibrary(
+  state: TrackState,
+  tracks: Track[],
+  fallback: string | null,
+): TrackState {
   const order = reconcileOrder(state, tracks);
   const next = { ...state, ...order, tracks, tracksLoading: false };
   if (state.currentTrackId === null) return { ...next, ...selection(fallback) };
@@ -149,9 +166,9 @@ function replaceTrack(
   track: Track,
   previousId: string,
 ): TrackState {
-  const tracks = state.tracks.map((entry) =>
-    entry.id === previousId ? track : entry,
-  );
+  const tracks = withUpdatedTrack(state.tracks, previousId, track);
+  if (tracks === state.tracks) return state;
+  if (previousId === track.id) return { ...state, tracks };
   return {
     ...state,
     tracks,
@@ -166,6 +183,7 @@ function replaceTrack(
 
 function createTrackStore() {
   const store = writable<TrackState>(initialState);
+  const snapshotEtags = new WeakMap<Track[], string | null>();
   const { set, update } = store;
   const view = derived(store, (state): TrackStoreState => {
     const index = trackIndex(state.tracks, state.currentTrackId);
@@ -175,12 +193,27 @@ function createTrackStore() {
         .filter((track): track is Track => !!track);
     return {
       ...state,
+      tracksEtag: snapshotEtags.get(state.tracks) ?? null,
       currentTrackIndex: index === -1 ? null : index,
       currentTrack: state.tracks[index] ?? null,
       playHistory: resolveTracks(state.playHistoryIds),
       queue: resolveTracks(state.queueIds),
     };
   });
+  function addTracks(batch: readonly Track[]) {
+    update((state) => {
+      const incoming = new Map(batch.map((track) => [track.id, track]));
+      const added = [...incoming.values()].filter(
+        (track) => trackIndex(state.tracks, track.id) === -1,
+      );
+      const existing =
+        added.length === incoming.size
+          ? state.tracks
+          : state.tracks.map((track) => incoming.get(track.id) ?? track);
+      return { ...state, tracks: added.reverse().concat(existing) };
+    });
+  }
+
   function navigate(direction: 1 | -1, play = false) {
     update((state) => {
       if (
@@ -208,14 +241,12 @@ function createTrackStore() {
 
   return {
     subscribe: view.subscribe,
-    setTracks: (tracks: Track[]) =>
-      update((state) =>
-        reconcileLibrary(
-          state,
-          tracks,
-          state.currentTrackId ? null : (tracks[0]?.id ?? null),
-        ),
-      ),
+    setTracks: (tracks: Track[], etag: string | null = null) =>
+      update((state) => {
+        const next = applySnapshot(state, tracks);
+        snapshotEtags.set(next.tracks, etag);
+        return next;
+      }),
     setCurrentTrackIndex: (index: number | null) =>
       update((state) => ({
         ...state,
@@ -321,18 +352,10 @@ function createTrackStore() {
       ),
     clearCategoryFilter: () =>
       update((state) => ({ ...state, selectedCategory: null })),
-    addTrack: (track: Track) =>
-      update((state) =>
-        state.tracks.some((entry) => entry.id === track.id)
-          ? replaceTrack(state, track, track.id)
-          : { ...state, tracks: [track, ...state.tracks] },
-      ),
+    addTrack: (track: Track) => addTracks([track]),
+    addTracks,
     updateTrack: (track: Track, previousId = track.id) =>
-      update((state) =>
-        state.tracks.some((entry) => entry.id === previousId)
-          ? replaceTrack(state, track, previousId)
-          : state,
-      ),
+      update((state) => replaceTrack(state, track, previousId)),
     deleteTrack: (trackId: string) =>
       update((state) => {
         const index = trackIndex(state.tracks, trackId);
@@ -365,22 +388,42 @@ export const tracksStore = derived<typeof trackStore, Track[]>(
   },
 );
 
-export const artistCountsStore = derived(tracksStore, (tracks) => {
-  const counts = new Map<string, number>();
-  for (const track of tracks) {
-    for (const artist of artistNames(track.artist)) {
-      counts.set(artist, (counts.get(artist) ?? 0) + 1);
-    }
-  }
-  return Object.fromEntries(counts);
-});
+function trackCounts(
+  names: (track: Track) => readonly string[],
+  unchanged: (a: Track, b: Track) => boolean,
+) {
+  let previous: Track[] | undefined;
+  return derived<typeof tracksStore, Record<string, number>>(
+    tracksStore,
+    (tracks, set) => {
+      const before = previous;
+      previous = tracks;
+      if (
+        before?.length === tracks.length &&
+        tracks.every(
+          (track, i) => track === before[i] || unchanged(track, before[i]),
+        )
+      )
+        return;
+      const counts = new Map<string, number>();
+      for (const track of tracks) {
+        for (const name of names(track)) {
+          counts.set(name, (counts.get(name) ?? 0) + 1);
+        }
+      }
+      set(Object.fromEntries(counts));
+    },
+  );
+}
 
-export const categoryCountsStore = derived(tracksStore, (tracks) => {
-  const counts = new Map<string, number>();
-  for (const track of tracks) {
-    for (const category of trackCategoryNames(track)) {
-      counts.set(category, (counts.get(category) ?? 0) + 1);
-    }
-  }
-  return Object.fromEntries(counts);
-});
+export const artistCountsStore = trackCounts(
+  artistNames,
+  (a, b) => a.artist === b.artist,
+);
+
+export const categoryCountsStore = trackCounts(
+  trackCategoryNames,
+  (a, b) =>
+    a.tags.length === b.tags.length &&
+    a.tags.every((tag, i) => tag.name === b.tags[i].name),
+);

@@ -29,7 +29,7 @@ function trackMatcher(query: string) {
     artistName(query).toLowerCase(),
     artistName(alternate).toLowerCase(),
   ]);
-  return (track: Track) => {
+  function match(track: Track) {
     let fields = searchFields.get(track);
     if (!fields) {
       fields = {
@@ -44,7 +44,8 @@ function trackMatcher(query: string) {
       return true;
     for (const term of terms) if (fields.artists.includes(term)) return true;
     return false;
-  };
+  }
+  return { match, alternate, terms };
 }
 
 export const searchText = writable("");
@@ -60,12 +61,40 @@ const library = derived(
   }),
 );
 export const libraryIndexes = derived(library, ({ indexes }) => indexes);
+let previous: {
+  query: string;
+  alternate: string;
+  tracks: Track[];
+  indexes: readonly number[];
+  results: Set<number>;
+} | null = null;
+
 export const matches = derived(
   [library, searchQuery],
   ([{ tracks, indexes }, query]) => {
-    if (!query) return null;
-    const match = trackMatcher(query);
-    return new Set(indexes.filter((index) => match(tracks[index])));
+    if (!query) {
+      previous = null;
+      return null;
+    }
+    const last = previous;
+    const { match, alternate, terms } = trackMatcher(query);
+    const refining =
+      last?.indexes === indexes &&
+      [...terms].every(
+        (term) => term.includes(last.query) || term.includes(last.alternate),
+      );
+    const reuse =
+      last?.query === query && last.indexes.length === last.tracks.length;
+    const results = new Set<number>();
+    for (const index of refining ? last.results : indexes) {
+      const matched =
+        reuse && last.tracks[index] === tracks[index]
+          ? last.results.has(index)
+          : match(tracks[index]);
+      if (matched) results.add(index);
+    }
+    previous = { query, alternate, tracks, indexes, results };
+    return results;
   },
 );
 

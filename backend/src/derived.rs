@@ -109,7 +109,7 @@ pub(crate) async fn serve_stream_file(
         .context("Stream response failed")?)
 }
 
-fn etag_condition_matches(
+pub(crate) fn etag_condition_matches(
     headers: &axum::http::HeaderMap,
     name: header::HeaderName,
     validator: &str,

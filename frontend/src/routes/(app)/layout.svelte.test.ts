@@ -33,6 +33,9 @@ describe("initial app loading", () => {
 
   it("shows tracks and restores playback without waiting for permissions", async () => {
     const tracks = deferred<Response>();
+    const events = { onopen: () => {}, close: vi.fn() };
+    const unchanged = new Response(null, { status: 304 });
+    const readUnchanged = vi.spyOn(unchanged, "json");
     const player = deferred<Response>();
     const permissions = deferred<Response>();
     const track = (id: string) => ({
@@ -50,9 +53,11 @@ describe("initial app loading", () => {
     });
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.endsWith("/errors/tracks")) return Promise.resolve(json([]));
+        if (new Headers(init?.headers).has("If-None-Match"))
+          return Promise.resolve(unchanged);
         if (url.endsWith("/tracks")) return tracks.promise;
         if (url.endsWith("/player/state")) return player.promise;
         if (url.endsWith("/system/permissions")) return permissions.promise;
@@ -71,9 +76,9 @@ describe("initial app loading", () => {
     );
     vi.stubGlobal(
       "EventSource",
-      class {
-        close() {}
-      },
+      vi.fn(function () {
+        return events;
+      }),
     );
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
@@ -81,6 +86,7 @@ describe("initial app loading", () => {
     const children = createRawSnippet(() => ({ render: () => "<div></div>" }));
     const { unmount } = render(Layout, { props: { children } });
     const tracksResponse = json([track("1"), track("2")]);
+    tracksResponse.headers.set("ETag", 'W/"initial"');
     const readTracks = vi.spyOn(tracksResponse, "json");
     tracks.resolve(tracksResponse);
     await waitFor(() => expect(readTracks).toHaveBeenCalled());
@@ -106,12 +112,21 @@ describe("initial app loading", () => {
     expect(get(audioService.currentTimeStore)).toBe(32);
     expect(get(audioService.isPlayingStore)).toBe(false);
     expect(get(permissionsStore).can_write_music_files).toBe(false);
+    const initial = get(trackStore).tracks;
+    events.onopen();
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/v1\/tracks$/),
+      expect.objectContaining({ headers: { "If-None-Match": 'W/"initial"' } }),
+    );
 
     permissions.resolve(json({ can_write_music_files: true }));
     await waitFor(() =>
       expect(get(permissionsStore).can_write_music_files).toBe(true),
     );
     expect(get(trackStore).currentTrack?.id).toBe("2");
+    expect(get(trackStore).tracks).toBe(initial);
+    expect(readUnchanged).not.toHaveBeenCalled();
+    expect(readTracks).toHaveBeenCalledOnce();
     unmount();
   });
 

@@ -18,15 +18,40 @@ export function createTrackWithUrls(
   };
 }
 
-/** Failed refreshes reject so callers can retain the loaded library. */
-export async function fetchTracks(
-  category?: string | null,
-  fetchFn: typeof fetch = fetch,
-): Promise<Track[]> {
+interface TrackSnapshot {
+  tracks: Track[];
+  etag: string | null;
+}
+
+interface TrackRequest {
+  category?: string | null;
+  fetchFn?: typeof fetch;
+  etag?: string | null;
+}
+
+export function fetchTracks(): Promise<TrackSnapshot>;
+export function fetchTracks(
+  request: TrackRequest,
+): Promise<TrackSnapshot | null>;
+export async function fetchTracks({
+  category,
+  fetchFn = fetch,
+  etag,
+}: TrackRequest = {}): Promise<TrackSnapshot | null> {
   const suffix = category ? `?category=${encodeURIComponent(category)}` : "";
-  const response = await fetchFn(`${API_BASE_URL}/tracks${suffix}`);
+  const url = `${API_BASE_URL}/tracks${suffix}`;
+  const response = etag
+    ? await fetchFn(url, {
+        cache: "no-store",
+        headers: { "If-None-Match": etag },
+      })
+    : await fetchFn(url);
+  if (etag && response.status === 304) return null;
   const tracks = await handleApiResponse<Track[]>(response, "fetchTracks");
-  return tracks.map(createTrackWithUrls);
+  return {
+    tracks: tracks.map(createTrackWithUrls),
+    etag: response.headers.get("ETag"),
+  };
 }
 
 export async function updateTrack(

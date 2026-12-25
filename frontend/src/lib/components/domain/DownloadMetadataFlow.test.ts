@@ -20,7 +20,7 @@ vi.mock("$lib/services/downloadClient", async (importOriginal) => ({
 
 vi.mock("$lib/services/trackClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("$lib/services/trackClient")>()),
-  fetchTracks: vi.fn().mockResolvedValue([]),
+  fetchTracks: vi.fn().mockResolvedValue({ tracks: [], etag: null }),
 }));
 
 function renderDownload() {

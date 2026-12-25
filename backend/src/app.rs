@@ -110,7 +110,8 @@ fn cors_layer() -> CorsLayer {
             })
         }))
         .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE])
+        .allow_headers([header::CONTENT_TYPE, header::IF_NONE_MATCH])
+        .expose_headers([header::ETAG])
         .allow_credentials(true)
 }
 

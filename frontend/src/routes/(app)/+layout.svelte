@@ -57,9 +57,9 @@
     });
 
     void Promise.all([fetchTracks(), fetchPlayerState()])
-      .then(([tracks, playerState]) => {
+      .then(([{ tracks, etag }, playerState]) => {
         if (!mounted) return;
-        trackStore.setTracks(tracks);
+        trackStore.setTracks(tracks, etag);
         const audioService = initializeAudioService();
         if (!playerState) return;
         const restoredTrackId = restorePlayerState(

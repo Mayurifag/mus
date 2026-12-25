@@ -35,8 +35,8 @@ pub(crate) use tags::set_track_tags;
 pub use tags::{set_download_tags, track_tags_finalized};
 pub(crate) use tracks::{
     ScanTrack, TrackMove, TrackSource, artist_values, delete_track_row, errored_tracks,
-    get_track_source, list_tracks_by_category, registered_track_id, relocate_tracks, save_track,
-    save_track_fingerprint, scan_tracks, upsert_scanned_track,
+    get_track_source, library_snapshot, list_tracks_by_category, registered_track_id,
+    relocate_tracks, save_track, save_track_fingerprint, scan_tracks, upsert_scanned_track,
 };
 pub use tracks::{backfill_cover_thumbhashes, get_track, list_tracks};
 

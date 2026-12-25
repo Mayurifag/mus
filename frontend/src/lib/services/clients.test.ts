@@ -84,18 +84,14 @@ describe("API clients", () => {
 
   describe("fetchTracks", () => {
     it("returns tracks when fetch is successful", async () => {
-      const mockResponse = {
-        ok: true,
-        json: vi.fn().mockResolvedValue([mockTrackFromBackend]),
-      };
       vi.mocked(globalThis.fetch).mockResolvedValue(
-        mockResponse as unknown as Response,
+        Response.json([mockTrackFromBackend]),
       );
 
       const result = await trackClient.fetchTracks();
 
       expect(globalThis.fetch).toHaveBeenCalledWith(TRACKS_URL);
-      expect(result).toEqual([mockTrackTransformed]);
+      expect(result).toEqual({ tracks: [mockTrackTransformed], etag: null });
     });
 
     it("rejects failed refreshes instead of treating them as an empty library", async () => {

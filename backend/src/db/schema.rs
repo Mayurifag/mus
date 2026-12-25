@@ -118,5 +118,20 @@ pub fn init_db(conn: &mut Connection) -> Result<()> {
     ensure_seed_tags(conn)?;
     conn.execute("DELETE FROM tag WHERE name = 'gachi'", [])?;
     ensure_inferred_category_tags(conn)?;
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS library_revision (epoch TEXT, revision INTEGER);
+         DELETE FROM library_revision;
+         INSERT INTO library_revision VALUES (hex(randomblob(16)), 0);",
+    )?;
+    for table in ["track", "tag", "track_tag"] {
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER IF NOT EXISTS library_{table}_{action}
+                 AFTER {action} ON main.{table} BEGIN
+                     UPDATE library_revision SET revision = revision + 1;
+                 END;"
+            ))?;
+        }
+    }
     Ok(())
 }

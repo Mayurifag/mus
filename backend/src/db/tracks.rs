@@ -30,6 +30,29 @@ pub async fn list_tracks(state: &AppState) -> Result<Vec<Track>> {
     run(state, |conn| list_tracks_inner(conn, None)).await
 }
 
+pub(crate) async fn library_snapshot(
+    state: &AppState,
+    is_current: impl FnOnce(&str) -> bool + Send + 'static,
+) -> Result<(String, Option<Vec<Track>>)> {
+    run(state, move |conn| {
+        let tx = conn.transaction()?;
+        let revision: String = tx.query_row(
+            "SELECT epoch || '-' || revision || '-' || data_version
+             FROM temp.library_revision, pragma_data_version",
+            [],
+            |row| row.get(0),
+        )?;
+        let tracks = if is_current(&revision) {
+            None
+        } else {
+            Some(list_tracks_inner(&tx, None)?)
+        };
+        tx.commit()?;
+        Ok((revision, tracks))
+    })
+    .await
+}
+
 pub async fn artist_values(state: &AppState) -> Result<Vec<String>> {
     run(state, |conn| {
         let mut stmt = conn.prepare("SELECT DISTINCT artist FROM track")?;
@@ -525,6 +548,33 @@ fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn snapshot_and_revision_agree_when_another_connection_commits_during_the_read() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("library.db");
+        let state = crate::test_support::test_state(
+            tmp.path().to_path_buf(),
+            Connection::open(&path).unwrap(),
+        );
+        let writer = Connection::open(path).unwrap();
+        let (revision, before) = library_snapshot(&state, move |_| {
+            writer
+                .execute_batch(
+                    "INSERT INTO track(id,title,artist,duration,file_path,added_at)
+                 VALUES ('a','A','Artist',1,'a.mp3',1)",
+                )
+                .unwrap();
+            false
+        })
+        .await
+        .unwrap();
+        assert!(before.unwrap().is_empty());
+        let (_, after) = library_snapshot(&state, move |current| current == revision)
+            .await
+            .unwrap();
+        assert_eq!(after.unwrap()[0].title, "A");
+    }
 
     #[tokio::test]
     async fn track_and_category_edits_commit_together_and_return_canonical_tags() {

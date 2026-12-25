@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { get } from "svelte/store";
-import { artistCountsStore, trackStore } from "./trackStore";
+import {
+  artistCountsStore,
+  categoryCountsStore,
+  trackStore,
+} from "./trackStore";
+import { trackIndex } from "./trackNavigation";
 import { getNextTrackForPreload } from "$lib/services/streamPreloadService";
 import type { Track } from "$lib/types";
 
@@ -91,6 +96,55 @@ describe("trackStore", () => {
     refreshed[1].tags = [{ name: "ost", display_name: "OST" }];
     trackStore.setTracks(refreshed);
     expect(get(trackStore).queue[0].tags).toEqual(refreshed[1].tags);
+  });
+
+  it("keeps unchanged tracks across a recovery snapshot with a different order", () => {
+    trackStore.setTracks(mockTracks);
+    trackStore.enqueue("2", "last");
+    const edited = { ...mockTracks[1], title: "Edited" };
+    const added = { ...mockTracks[0], id: "4" };
+    trackStore.setTracks(structuredClone([added, edited, mockTracks[0]]));
+
+    const state = get(trackStore);
+    expect(state.currentTrack).toBe(mockTracks[0]);
+    expect(state.currentTrackIndex).toBe(2);
+    expect(state.queue).toEqual([edited]);
+    expect(trackIndex(state.tracks, "3")).toBe(-1);
+    expect(trackIndex(state.tracks, "4")).toBe(0);
+  });
+
+  it("only publishes affected counts and keeps old indexes valid across edits", () => {
+    trackStore.setTracks(mockTracks);
+    const artists = vi.fn();
+    const categories = vi.fn();
+    const stopArtists = artistCountsStore.subscribe(artists);
+    const stopCategories = categoryCountsStore.subscribe(categories);
+    try {
+      const edited = { ...mockTracks[0], title: "Edited" };
+      trackStore.updateTrack(edited);
+      const before = get(trackStore).tracks;
+      expect(get(trackStore).currentTrack).toBe(edited);
+      expect(artists).toHaveBeenCalledOnce();
+      expect(categories).toHaveBeenCalledOnce();
+
+      trackStore.updateTrack({ ...edited, id: "new", artist: "Other" }, "1");
+      const after = get(trackStore).tracks;
+      expect(trackIndex(before, "1")).toBe(0);
+      expect(trackIndex(before, "new")).toBe(-1);
+      expect(trackIndex(after, "1")).toBe(-1);
+      expect(trackIndex(after, "new")).toBe(0);
+      expect(artists).toHaveBeenCalledTimes(2);
+      expect(categories).toHaveBeenCalledOnce();
+      trackStore.updateTrack({
+        ...after[0],
+        tags: [{ name: "cover", display_name: "Cover" }],
+      });
+      expect(categories).toHaveBeenLastCalledWith({ cover: 1 });
+      expect(artists).toHaveBeenCalledTimes(2);
+    } finally {
+      stopArtists();
+      stopCategories();
+    }
   });
 
   it("should derive artist counts from tracks", () => {

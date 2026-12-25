@@ -19,6 +19,24 @@ export function trackIndex(
   return indexes.get(id) ?? -1;
 }
 
+export function withUpdatedTrack(
+  tracks: Track[],
+  previousId: string,
+  track: Track,
+): Track[] {
+  const index = trackIndex(tracks, previousId);
+  if (index === -1) return tracks;
+  const updated = tracks.with(index, track);
+  if (previousId !== track.id) {
+    const duplicate = trackIndex(tracks, track.id);
+    if (duplicate !== -1) updated.splice(duplicate, 1);
+    return updated;
+  }
+  const indexes = indexesByLibrary.get(tracks);
+  if (indexes) indexesByLibrary.set(updated, indexes);
+  return updated;
+}
+
 type Library = Pick<
   TrackState,
   "tracks" | "selectedArtist" | "selectedCategory"
@@ -39,7 +57,7 @@ export function selectedTrackIndexes({
 
   const indexes: number[] = [];
   for (const [index, track] of tracks.entries()) {
-    if (selectedArtist && !artistNames(track.artist).has(selectedArtist))
+    if (selectedArtist && !artistNames(track).includes(selectedArtist))
       continue;
     if (
       selectedCategory &&

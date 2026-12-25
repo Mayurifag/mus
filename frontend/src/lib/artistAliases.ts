@@ -1,3 +1,4 @@
+import type { Track } from "$lib/types";
 import { parseArtists } from "$lib/utils/formatters";
 
 const groups = [
@@ -19,8 +20,15 @@ export function artistName(name: string) {
   return aliases.get(aliasKey(name))?.[0] ?? name;
 }
 
-export function artistNames(credits: string) {
-  return new Set(parseArtists(credits).map(artistName));
+const artistsByTrack = new WeakMap<Track, readonly string[]>();
+
+export function artistNames(track: Track): readonly string[] {
+  const cached = artistsByTrack.get(track);
+  if (cached) return cached;
+  const names = parseArtists(track.artist).map(artistName);
+  const unique = names.length > 1 ? [...new Set(names)] : names;
+  artistsByTrack.set(track, unique);
+  return unique;
 }
 
 export function searchArtistNames(credits: string) {

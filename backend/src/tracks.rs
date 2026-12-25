@@ -15,7 +15,7 @@ use tower_http::services::ServeFile;
 use crate::{
     categories::category_display_name,
     db::{self, TrackSource, delete_track_row, get_track_source},
-    derived::delete_track_derived_files,
+    derived::{delete_track_derived_files, etag_condition_matches},
     error::AppError,
     events::broadcast,
     files::{is_hash_id, verify_audio_source},
@@ -40,17 +40,37 @@ pub struct TracksQuery {
 pub async fn get_tracks(
     State(state): State<AppState>,
     Query(query): Query<TracksQuery>,
-) -> Result<Json<Vec<TrackDto>>, AppError> {
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     let category = query
         .category
         .as_deref()
         .filter(|category| category_display_name(category).is_some());
-    let tracks = if let Some(category) = category {
-        db::list_tracks_by_category(&state, category).await?
-    } else {
-        db::list_tracks(&state).await?
+    let json = |tracks: Vec<_>| Json(tracks.into_iter().map(TrackDto::from).collect::<Vec<_>>());
+    if let Some(category) = category {
+        return Ok(json(db::list_tracks_by_category(&state, category).await?).into_response());
+    }
+    let (revision, tracks) = db::library_snapshot(&state, move |revision| {
+        etag_condition_matches(
+            &headers,
+            header::IF_NONE_MATCH,
+            &format!("\"{revision}\""),
+            true,
+        )
+    })
+    .await?;
+    let response = match tracks {
+        Some(tracks) => json(tracks).into_response(),
+        None => StatusCode::NOT_MODIFIED.into_response(),
     };
-    Ok(Json(tracks.into_iter().map(TrackDto::from).collect()))
+    Ok((
+        [
+            (header::ETAG, format!("W/\"{revision}\"")),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        response,
+    )
+        .into_response())
 }
 
 pub async fn get_cover_small(
