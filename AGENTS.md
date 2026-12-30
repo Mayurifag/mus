@@ -24,3 +24,11 @@
   the original path first, then rename that original file.
 - If `mus` edits MP3 tags/artwork directly, OpenCloud sync can break with stale `user.oc.blobsize`/checksums or stuck
   `user.oc.nodestatus=processing:*`.
+
+## macOS Music sync
+
+For changes to `scripts/mus-music-sync.py`, follow `~/airules/chezmoi.md`.
+The dotfiles launcher `dot_local/bin/executable_mus-music-sync` runs this
+checkout directly. Update and apply affected changes to the launcher and
+`Library/private_LaunchAgents/local.mus-music-sync.plist.tmpl`.
+Verify the installed command with `mus-music-sync --preview`.
