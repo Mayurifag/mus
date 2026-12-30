@@ -61,7 +61,7 @@ function stripBracketedMarkers(title: string, markers: Set<string>): string {
 }
 
 function stripTrailingMarkers(title: string, markers: Set<string>): string {
-  let result = title;
+  let result = title.trimEnd();
   let previous = "";
   while (result !== previous) {
     previous = result;

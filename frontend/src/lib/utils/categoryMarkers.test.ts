@@ -43,9 +43,15 @@ describe("categoryMarkers", () => {
     expect(
       displayTrackTitle(track("Song OST mash-up", ["ost", "mashup"])),
     ).toBe("Song");
+    expect(
+      displayTrackTitle(track("Song - AI cover [OST]", ["ai-cover", "ost"])),
+    ).toBe("Song");
   });
 
   it("keeps marker text when the backend did not tag it", () => {
     expect(displayTrackTitle(track("Song (OST)", []))).toBe("Song (OST)");
+    expect(displayTrackTitle(track("Song - AI cover [OST]", ["ost"]))).toBe(
+      "Song - AI cover",
+    );
   });
 });
