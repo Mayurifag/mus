@@ -63,21 +63,24 @@ describe("artwork client", () => {
     expect(body.locked).toBe(false);
   });
 
-  it("reuses cached results before reading a refreshed stream", async () => {
-    const query = { title: "cached artwork", artist: "Artist" };
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(`${JSON.stringify([artwork])}\n`))
-      .mockResolvedValueOnce(new Response("[]\n"));
-    vi.stubGlobal("fetch", fetchMock);
-    await searchArtworkStream({ ...query, onResults: vi.fn() });
-    const cancel = preloadArtworkSearch(query);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    cancel();
-    const onResults = vi.fn();
-    await searchArtworkStream({ ...query, onResults });
-    expect(onResults.mock.calls).toEqual([[[artwork]], [[]]]);
-  });
+  it.each(["", "[]\n"])(
+    "clears cached artwork when a refresh returns no matches (%j)",
+    async (body) => {
+      const query = { title: `cached artwork ${body}`, artist: "Artist" };
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(`${JSON.stringify([artwork])}\n`))
+        .mockResolvedValueOnce(new Response(body));
+      vi.stubGlobal("fetch", fetchMock);
+      await searchArtworkStream({ ...query, onResults: vi.fn() });
+      const cancel = preloadArtworkSearch(query);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      cancel();
+      const onResults = vi.fn();
+      await searchArtworkStream({ ...query, onResults });
+      expect(onResults.mock.calls).toEqual([[[artwork]], [[]]]);
+    },
+  );
 
   it("cancels an unfinished stream when parsing fails", async () => {
     const cancel = vi.fn();

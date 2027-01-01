@@ -506,6 +506,28 @@ describe("trackStore", () => {
     expect(get(trackStore).currentTrackId).toBe("4");
   });
 
+  it.each(["deletion", "refresh"])(
+    "keeps forward shuffle history when a %s advances to a queued song",
+    (event) => {
+      trackStore.setTracks(mockTracks);
+      trackStore.setShuffle(true);
+      trackStore.enqueue("2", "next");
+      trackStore.nextTrack();
+      trackStore.previousTrack();
+      trackStore.enqueue("3", "next");
+
+      if (event === "deletion") trackStore.deleteTrack("1");
+      else trackStore.setTracks(mockTracks.slice(1));
+
+      expect(get(trackStore).currentTrackId).toBe("3");
+      expect(getNextTrackForPreload(get(trackStore))).toBe(mockTracks[1]);
+      trackStore.nextTrack();
+      expect(get(trackStore).currentTrackId).toBe("2");
+      trackStore.previousTrack();
+      expect(get(trackStore).currentTrackId).toBe("3");
+    },
+  );
+
   it("inserts queued songs before forward shuffle history", () => {
     trackStore.setTracks(mockTracks);
     trackStore.setShuffle(true);

@@ -181,7 +181,10 @@ pub(crate) async fn publish_track_edit(
         .publish_for_edit(
             track.inode,
             track.file_signature.as_deref(),
+            track.file_signature.as_ref().map(|_| old_id.as_str()),
             (content_changed || track.file_signature.is_some()).then_some(track.id.as_str()),
+            #[cfg(windows)]
+            None,
         )
         .await?;
     track.file_path = published.path.to_string_lossy().into_owned();

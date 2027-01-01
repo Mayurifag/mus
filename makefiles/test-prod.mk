@@ -16,9 +16,7 @@ test-prod: test-prod-stop
 .PHONY: test-prod-stop
 test-prod-stop:
 	@echo "Stopping and removing production test container..."
-	@docker stop mus-prod-test 2>/dev/null || true
-	@docker rm mus-prod-test 2>/dev/null || true
-	@docker rmi mus:test 2>/dev/null || true
+	@./e2e/cleanup.sh prod-test
 	@echo "Production test cleanup complete"
 
 .PHONY: prod-downloader-smoke

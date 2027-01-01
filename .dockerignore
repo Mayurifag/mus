@@ -1,9 +1,11 @@
 .git
+.git-crypt
 .github
 .vscode
 .idea
 .ci-cache
 docker/cookies.txt
+docker/docker-compose.override.yml
 .DS_Store
 *.log
 app_data/

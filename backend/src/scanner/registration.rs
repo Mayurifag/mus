@@ -12,8 +12,8 @@ use crate::{
     db::{self, ScanTrack, TrackMove},
     derived::delete_track_derived_files,
     files::{
-        AudioSourceChanged, can_write, file_content_hash, file_signature, inode,
-        verify_audio_source,
+        AudioSourceChanged, audio_content_matches, can_write, file_content_hash, file_signature,
+        inode, verify_audio_source,
     },
     media::{AudioUpdate, MediaMetadata, extract_cover, prepare_audio_update, read_metadata},
     models::{Track, TrackDto},
@@ -55,6 +55,8 @@ pub(super) async fn upsert_path_with_snapshot(
     inputs: &HashMap<String, usize>,
 ) -> Result<(TrackDto, bool, Option<PathBuf>)> {
     let existing_id = previous.map(|track| track.id.as_str());
+    let windows_move =
+        cfg!(windows) && previous.is_some_and(|track| Path::new(&track.file_path) != path);
     let _guard = state
         .mutation_lock(
             existing_id
@@ -67,6 +69,14 @@ pub(super) async fn upsert_path_with_snapshot(
             super::still_registered(state, track).await?,
             AudioSourceChanged
         );
+        #[cfg(windows)]
+        if windows_move {
+            ensure!(
+                snapshot.same_windows_file(track)
+                    && !super::regular_audio_source(&track.file_path).await?,
+                AudioSourceChanged
+            );
+        }
     }
     if let Some(track) = db::get_track(state, &snapshot.content_hash).await?
         && reconcile_duplicate(state, &track, path, &snapshot, previous).await?
@@ -97,6 +107,7 @@ pub(super) async fn upsert_path_with_snapshot(
             remove_section: None,
             target_path: target_path.as_deref(),
             standardize_tags: writable
+                && !windows_move
                 && inputs
                     .get(&snapshot.content_hash)
                     .is_none_or(|count| *count == 1),
@@ -135,7 +146,10 @@ pub(super) async fn upsert_path_with_snapshot(
                 .publish_for_edit(
                     inode(&snapshot.meta),
                     Some(&snapshot.file_signature),
+                    Some(&snapshot.content_hash),
                     Some(output_id),
+                    #[cfg(windows)]
+                    snapshot.windows_identity.clone(),
                 )
                 .await?,
         )
@@ -180,7 +194,14 @@ pub(super) async fn upsert_path_with_snapshot(
             track.inode,
             track.file_signature.as_deref(),
         )?;
-        db::upsert_scanned_track(state, &track, existing_id).await
+        db::upsert_scanned_track(
+            state,
+            &track,
+            existing_id,
+            #[cfg(windows)]
+            snapshot.windows_identity,
+        )
+        .await
     }
     .await;
     (track.added_at, track.tags) = match (saved, published) {
@@ -291,6 +312,10 @@ pub(super) async fn relocate_registered_paths(
             updated_at: at_destination.mtime,
             inode: inode(&at_destination.meta),
             file_signature: at_destination.file_signature.clone(),
+            #[cfg(windows)]
+            windows_identity: at_destination.windows_identity.clone(),
+            #[cfg(windows)]
+            keep_filename: false,
         });
         if closed {
             ensure!(Path::new(&from) == path, AudioSourceChanged);
@@ -309,10 +334,16 @@ pub(super) async fn relocate_registered_paths(
             {
                 return Ok(Relocation::NotMoved);
             }
+            #[cfg(windows)]
+            if replaced.is_none()
+                && let [survivor] = &mut moves[..]
+            {
+                survivor.keep_filename = true;
+            }
             break MoveEnd::Missing(from);
         };
         let signature = file_signature(&meta);
-        if source.file_signature.as_deref() == Some(&signature) {
+        if cfg!(unix) && source.file_signature.as_deref() == Some(&signature) {
             return Ok(copy_or_ambiguous(moves));
         }
         next_snapshot = match file_snapshot_from_metadata(path, meta, signature).await {
@@ -348,7 +379,18 @@ pub(super) async fn relocate_registered_paths(
     }
     let (moves, replacement) = tokio::task::spawn_blocking(move || -> Result<_> {
         for change in &moves {
-            verify_destination(Path::new(&change.to), change.inode, &change.file_signature)?;
+            verify_destination(
+                Path::new(&change.to),
+                change.inode,
+                &change.file_signature,
+                &change.id,
+            )?;
+            #[cfg(windows)]
+            ensure!(
+                crate::files::windows_file_identity(Path::new(&change.to))
+                    == change.windows_identity,
+                AudioSourceChanged
+            );
         }
         let replacement = match end {
             MoveEnd::Missing(path) => {
@@ -363,6 +405,7 @@ pub(super) async fn relocate_registered_paths(
                     &replacement.0,
                     inode(&replacement.1.meta),
                     &replacement.1.file_signature,
+                    &replacement.1.content_hash,
                 )?;
                 Some(replacement)
             }
@@ -401,9 +444,15 @@ fn ambiguous_moves(moves: Vec<TrackMove>) -> Relocation {
     )
 }
 
-fn verify_destination(path: &Path, expected_inode: Option<i64>, signature: &str) -> Result<()> {
+fn verify_destination(
+    path: &Path,
+    expected_inode: Option<i64>,
+    signature: &str,
+    hash: &str,
+) -> Result<()> {
     let meta = if_present(std::fs::metadata(path))?.ok_or(AudioSourceChanged)?;
     verify_audio_source(&meta, expected_inode, Some(signature))?;
+    ensure!(audio_content_matches(path, hash)?, AudioSourceChanged);
     Ok(())
 }
 
@@ -430,6 +479,8 @@ pub(super) async fn normalize_existing_track(
     let artist = normalize_artists(&track.artist);
     // Preserve saved filename choices; only normalize equivalent filename formatting.
     let target_path = normalized_artist_filename(path, &artist, &title);
+    #[cfg(windows)]
+    let target_path = target_path.filter(|_| !track.keep_filename);
     if title == track.title && artist == track.artist && target_path.is_none() {
         return Ok(None);
     }

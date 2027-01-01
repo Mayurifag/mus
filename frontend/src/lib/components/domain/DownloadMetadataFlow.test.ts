@@ -313,6 +313,35 @@ describe("download metadata review", () => {
     await waitFor(() => expect(input).toHaveValue(""));
   });
 
+  it("waits for a dismissed confirmation before allowing a retry after an early failure", async () => {
+    const confirmation = Promise.withResolvers<void>();
+    vi.mocked(apiClient.confirmDownload).mockReturnValue(confirmation.promise);
+    renderDownload();
+    const input = screen.getByPlaceholderText(
+      "Enter YouTube URL or other supported link",
+    );
+    await fireEvent.input(input, {
+      target: { value: "https://example.invalid/first" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+    await fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Title")).not.toBeInTheDocument(),
+    );
+    downloadStore.startDownload();
+    downloadStore.downloadFailed("Download failed");
+    await screen.findByText("Download failed");
+    expect(input).toBeDisabled();
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(apiClient.fetchMetadata).toHaveBeenCalledOnce();
+
+    confirmation.resolve();
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(input).toHaveValue("");
+    expect(get(downloadStore).state).toBe("failed");
+  });
+
   it("releases a dismissed review if confirmation fails", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(apiClient.confirmDownload).mockReturnValue(

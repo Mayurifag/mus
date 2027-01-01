@@ -115,6 +115,14 @@ pub fn init_db(conn: &mut Connection) -> Result<()> {
         "#,
     )?;
     Migrations::from_slice(MIGRATIONS).to_latest(conn)?;
+    #[cfg(windows)]
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS windows_file_identity (
+            track_id TEXT PRIMARY KEY REFERENCES track(id) ON UPDATE CASCADE ON DELETE CASCADE,
+            identity TEXT,
+            keep_filename INTEGER NOT NULL
+        ) WITHOUT ROWID",
+    )?;
     ensure_seed_tags(conn)?;
     conn.execute("DELETE FROM tag WHERE name = 'gachi'", [])?;
     ensure_inferred_category_tags(conn)?;

@@ -4,14 +4,12 @@ set -e
 
 E2E_IMAGE_NAME="${E2E_IMAGE_NAME:-mus:e2e-test}"
 export E2E_CONTAINER_NAME="${E2E_CONTAINER_NAME:-mus-e2e-test}"
-E2E_HOST_PORT="4124"
-export BASE_URL="http://127.0.0.1:$E2E_HOST_PORT"
 E2E_TIMEOUT=30
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:-headless}"
 E2E_MUSIC_DIR=""
-container_created=false
+container=""
 
 case "$MODE" in
 headless | headed | debug) ;;
@@ -23,8 +21,8 @@ esac
 
 cleanup() {
   status=$?
-  if [ "$container_created" = true ]; then
-    docker rm -f "$E2E_CONTAINER_NAME" >/dev/null || status=1
+  if [ -n "$container" ]; then
+    docker rm -f "$container" >/dev/null || status=1
   fi
   if [ -n "$E2E_MUSIC_DIR" ]; then
     rm -rf -- "$E2E_MUSIC_DIR" || status=1
@@ -51,21 +49,22 @@ npm ci --no-audit --no-fund --prefer-offline
 npx playwright install chromium
 
 echo "Starting container..."
-docker create --name "$E2E_CONTAINER_NAME" \
-  -p "127.0.0.1:$E2E_HOST_PORT:8000" \
+container=$(docker create --name "$E2E_CONTAINER_NAME" \
+  -p "127.0.0.1::8000" \
   -e WATCHFILES_FORCE_POLLING=true \
   -v "$E2E_MUSIC_DIR:/app_data/music:rw" \
-  "$E2E_IMAGE_NAME"
-container_created=true
-docker start "$E2E_CONTAINER_NAME"
+  "$E2E_IMAGE_NAME")
+docker start "$container"
+BASE_URL="http://$(docker port "$container" 8000)"
+export BASE_URL
 
 echo "Waiting for application to be ready..."
 deadline=$((SECONDS + E2E_TIMEOUT))
 
 while true; do
-  if [ "$(docker inspect --format='{{.State.Running}}' "$E2E_CONTAINER_NAME")" != true ]; then
+  if [ "$(docker inspect --format='{{.State.Running}}' "$container")" != true ]; then
     echo "Container stopped unexpectedly"
-    docker logs "$E2E_CONTAINER_NAME"
+    docker logs "$container"
     exit 1
   fi
 
@@ -76,7 +75,7 @@ while true; do
 
   if ((SECONDS >= deadline)); then
     echo "Application failed to become ready within $E2E_TIMEOUT seconds"
-    docker logs "$E2E_CONTAINER_NAME"
+    docker logs "$container"
     exit 1
   fi
   sleep 2

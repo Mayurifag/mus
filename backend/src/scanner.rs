@@ -41,9 +41,18 @@ struct FileSnapshot {
     mtime: i64,
     file_signature: String,
     content_hash: String,
+    #[cfg(windows)]
+    windows_identity: Option<String>,
 }
 
 impl FileSnapshot {
+    #[cfg(windows)]
+    fn same_windows_file(&self, track: &ScanTrack) -> bool {
+        self.windows_identity.is_some()
+            && self.windows_identity == track.windows_identity
+            && self.content_hash == track.id
+    }
+
     async fn verify(&self, path: &Path) -> Result<()> {
         verify_audio_source(
             &async_fs::metadata(path).await?,
@@ -65,12 +74,15 @@ struct PendingScan<'a> {
     discovered: Vec<(PathBuf, FileSnapshot)>,
     changed: Vec<PendingTrack<'a>>,
     unchanged: Vec<&'a ScanTrack>,
+    #[cfg(windows)]
+    missing_sources: HashMap<&'a str, PendingTrack<'a>>,
 }
 
 #[derive(Default)]
 struct ScanIndex<'a> {
     by_path: HashMap<&'a str, &'a ScanTrack>,
-    complete_ids: HashSet<&'a str>,
+    complete: HashMap<&'a str, &'a ScanTrack>,
+    #[cfg(not(windows))]
     by_inode: HashMap<i64, Vec<&'a ScanTrack>>,
 }
 
@@ -83,8 +95,9 @@ impl<'a> ScanIndex<'a> {
         for track in tracks {
             index.by_path.insert(&track.file_path, track);
             if track.complete {
-                index.complete_ids.insert(&track.id);
+                index.complete.insert(&track.id, track);
             }
+            #[cfg(not(windows))]
             if let Some(inode) = track.inode {
                 index.by_inode.entry(inode).or_default().push(track);
             }
@@ -252,6 +265,14 @@ async fn sync_changed_paths(state: AppState, mut paths: Vec<PathBuf>) -> Result<
     for (_, snapshot) in &pending.discovered {
         missing.remove(snapshot.content_hash.as_str());
     }
+    #[cfg(windows)]
+    for (&id, item) in &pending.missing_sources {
+        if item.track.windows_identity.is_some() && !item.snapshot.same_windows_file(item.track) {
+            missing.insert(id);
+        } else {
+            missing.remove(id);
+        }
+    }
     for item in &pending.changed {
         missing.remove(item.snapshot.content_hash.as_str());
     }
@@ -284,10 +305,10 @@ async fn recover_surviving_copies<'a>(
         .collect();
     let mut copies = HashMap::new();
     let mut moves = HashMap::new();
-    let mut remaining = missing.len();
+    let mut remaining = missing.clone();
     let candidates = audio_paths_in_dir(&state.music_dir);
     pin_mut!(candidates);
-    while remaining > 0
+    while !remaining.is_empty()
         && !state.shutdown.is_cancelled()
         && let Some((path, metadata)) = candidates.try_next().await?
     {
@@ -297,7 +318,9 @@ async fn recover_surviving_copies<'a>(
         }
         let registered = existing.by_path.get(name.as_ref()).copied();
         let signature = file_signature(&metadata);
-        if registered.is_some_and(|track| track.file_signature.as_deref() == Some(&signature)) {
+        if cfg!(unix)
+            && registered.is_some_and(|track| track.file_signature.as_deref() == Some(&signature))
+        {
             continue;
         }
         let snapshot = match file_snapshot_from_metadata(&path, metadata, signature).await {
@@ -307,9 +330,10 @@ async fn recover_surviving_copies<'a>(
                 continue;
             }
         };
-        let Some(&id) = existing.complete_ids.get(snapshot.content_hash.as_str()) else {
+        let Some(&source) = existing.complete.get(snapshot.content_hash.as_str()) else {
             continue;
         };
+        let id = source.id.as_str();
         if let Some(track) = registered {
             if track.id != id {
                 moves.insert(
@@ -321,8 +345,14 @@ async fn recover_surviving_copies<'a>(
                     },
                 );
             }
-        } else if copies.insert(id, (path, snapshot)).is_none() && missing.contains(id) {
-            remaining -= 1;
+        } else {
+            #[cfg(windows)]
+            if source.windows_identity.is_some() && !snapshot.same_windows_file(source) {
+                copies.entry(id).or_insert((path, snapshot));
+                continue;
+            }
+            copies.insert(id, (path, snapshot));
+            remaining.remove(id);
         }
     }
     for mut id in missing {
@@ -471,17 +501,27 @@ async fn sync_discovered_path<'a>(
         }
         let signature = file_signature(&metadata);
         if let Some(&track) = existing.by_path.get(name.as_ref()) {
-            if track.file_signature.as_deref() == Some(&signature) {
-                pending.unchanged.push(track);
-                current.insert(name.into_owned());
-            } else {
+            let same_signature = track.file_signature.as_deref() == Some(&signature);
+            if !same_signature || cfg!(not(unix)) {
                 let snapshot = file_snapshot_from_metadata(&path, metadata, signature).await?;
-                pending.changed.push(PendingTrack {
-                    track,
-                    path: path.clone(),
-                    snapshot,
-                });
+                #[cfg(windows)]
+                if snapshot.content_hash == track.id
+                    && snapshot.windows_identity != track.windows_identity
+                {
+                    db::refresh_windows_identity(state, track, snapshot.windows_identity.clone())
+                        .await?;
+                }
+                if !same_signature || snapshot.content_hash != track.id {
+                    pending.changed.push(PendingTrack {
+                        track,
+                        path: path.clone(),
+                        snapshot,
+                    });
+                    return Ok(());
+                }
             }
+            pending.unchanged.push(track);
+            current.insert(name.into_owned());
         } else {
             let snapshot = file_snapshot_from_metadata(&path, metadata, signature).await?;
             discover_unregistered(state, existing, current, pending, &path, snapshot).await?;
@@ -492,17 +532,35 @@ async fn sync_discovered_path<'a>(
     scan_path_result(&path, result).await
 }
 
-async fn discover_unregistered(
+async fn discover_unregistered<'a>(
     state: &AppState,
-    existing: &ScanIndex<'_>,
+    existing: &ScanIndex<'a>,
     current: &mut HashSet<String>,
-    pending: &mut PendingScan<'_>,
+    pending: &mut PendingScan<'a>,
     path: &Path,
     snapshot: FileSnapshot,
 ) -> Result<()> {
+    #[cfg(windows)]
+    if let Some(&source) = existing.complete.get(snapshot.content_hash.as_str())
+        && !regular_audio_source(&source.file_path).await?
+    {
+        if snapshot.same_windows_file(source)
+            || !pending.missing_sources.contains_key(source.id.as_str())
+        {
+            pending.missing_sources.insert(
+                &source.id,
+                PendingTrack {
+                    track: source,
+                    path: path.to_path_buf(),
+                    snapshot,
+                },
+            );
+        }
+        return Ok(());
+    }
     if existing
-        .complete_ids
-        .contains(snapshot.content_hash.as_str())
+        .complete
+        .contains_key(snapshot.content_hash.as_str())
         && apply_relocation(
             state,
             current,
@@ -634,6 +692,32 @@ async fn reconcile_scan(
     current: &mut HashSet<String>,
     mut pending: PendingScan<'_>,
 ) -> Result<()> {
+    #[cfg(windows)]
+    for PendingTrack {
+        track,
+        path,
+        snapshot,
+    } in pending.missing_sources.into_values()
+    {
+        if state.shutdown.is_cancelled() {
+            return Ok(());
+        }
+        if snapshot.same_windows_file(track) {
+            current.insert(track.file_path.clone());
+            pending.discovered.push((path, snapshot));
+            continue;
+        }
+        let result = apply_relocation(
+            state,
+            current,
+            &mut pending.discovered,
+            &path,
+            None,
+            &snapshot,
+        )
+        .await;
+        scan_path_result(&path, result.map(|_| ())).await?;
+    }
     resolve_changed_moves(state, current, &pending.changed, &mut pending.discovered).await?;
     pending
         .changed
@@ -692,7 +776,15 @@ async fn reconcile_scan(
         if state.shutdown.is_cancelled() {
             return Ok(());
         }
+        #[cfg(windows)]
+        let moved = existing
+            .complete
+            .get(snapshot.content_hash.as_str())
+            .copied()
+            .filter(|track| snapshot.same_windows_file(track));
+        #[cfg(not(windows))]
         let mut moved = None;
+        #[cfg(not(windows))]
         if let Some(candidates) = inode(&snapshot.meta).and_then(|id| existing.by_inode.get(&id)) {
             for &track in candidates {
                 if !current.contains(&track.file_path)
@@ -868,11 +960,15 @@ async fn file_snapshot_from_metadata(
         .and_then(system_time_secs)
         .unwrap_or_else(now);
     let path = path.to_path_buf();
-    let content_hash = tokio::task::spawn_blocking(move || file_content_hash(&path)).await??;
-    Ok(FileSnapshot {
-        meta,
-        mtime,
-        file_signature,
-        content_hash,
+    tokio::task::spawn_blocking(move || {
+        Ok(FileSnapshot {
+            meta,
+            mtime,
+            file_signature,
+            content_hash: file_content_hash(&path)?,
+            #[cfg(windows)]
+            windows_identity: crate::files::windows_file_identity(&path),
+        })
     })
+    .await?
 }

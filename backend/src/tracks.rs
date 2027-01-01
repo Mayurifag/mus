@@ -18,7 +18,7 @@ use crate::{
     derived::{delete_track_derived_files, etag_condition_matches},
     error::AppError,
     events::broadcast,
-    files::{is_hash_id, verify_audio_source},
+    files::{AudioSourceChanged, audio_content_matches, is_hash_id, verify_audio_source},
     media::{CutPreview, preview_cut, read_cut_source, validate_cut},
     models::{AudioCut, TrackDto},
     scanner::can_write_music,
@@ -170,12 +170,26 @@ async fn locked_cut_source(
     get_track_source(state, id).await?.ok_or_else(missing)?;
     let guard = state.mutation_lock(format!("track:{id}")).await;
     let track = get_track_source(state, id).await?.ok_or_else(missing)?;
-    verify_audio_source(
-        &fs::metadata(&track.path).await?,
-        track.inode,
-        track.file_signature.as_deref(),
-    )?;
+    let id = id.to_owned();
+    let track = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+        verify_track_source(&track, &id, &std::fs::metadata(&track.path)?)?;
+        Ok(track)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     Ok((guard, track))
+}
+
+fn verify_track_source(
+    track: &TrackSource,
+    id: &str,
+    metadata: &std::fs::Metadata,
+) -> Result<(), AppError> {
+    verify_audio_source(metadata, track.inode, track.file_signature.as_deref())?;
+    if track.file_signature.is_some() && !audio_content_matches(&track.path, id)? {
+        return Err(AudioSourceChanged.into());
+    }
+    Ok(())
 }
 
 pub async fn delete_track(
@@ -191,13 +205,14 @@ pub async fn delete_track(
     let track = get_track_source(&state, &id)
         .await?
         .ok_or_else(|| AppError::not_found("Track not found; refresh and try again"))?;
+    let source_id = id.clone();
     tokio::task::spawn_blocking(move || -> Result<(), AppError> {
         let metadata = match std::fs::metadata(&track.path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        verify_audio_source(&metadata, track.inode, track.file_signature.as_deref())?;
+        verify_track_source(&track, &source_id, &metadata)?;
         match std::fs::remove_file(track.path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

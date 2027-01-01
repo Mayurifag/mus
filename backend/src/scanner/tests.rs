@@ -310,10 +310,50 @@ async fn normalizing_a_discovered_track_preserves_categories_set_after_discovery
 }
 
 #[tokio::test]
+async fn watcher_rechecks_the_destination_after_waiting_for_a_move() {
+    let (_directory, state, placeholder_id) = state_with_track(Path::new("First.wav")).await;
+    let first = state.music_dir.join("First.wav");
+    let second = state.music_dir.join("Second.wav");
+    fs::write(&first, b"first").unwrap();
+    let id = file_content_hash(&first).unwrap();
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE track SET id = ?1 WHERE id = ?2",
+            params![id, placeholder_id],
+        )
+        .unwrap();
+    fs::copy(&first, &second).unwrap();
+    fs::remove_file(&first).unwrap();
+    let mtime = fs::metadata(&second).unwrap().modified().unwrap();
+    let key = format!("track:{id}");
+    let guard = state.mutation_lock(key.clone()).await;
+    let scan = tokio::spawn(sync_changed_paths(state.clone(), vec![second.clone()]));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state.mutation_locks.lock().await[&key].strong_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let replacement = state.data_dir.join("replacement.wav");
+    fs::write(&replacement, b"other").unwrap();
+    fs::set_times(&replacement, fs::FileTimes::new().set_modified(mtime)).unwrap();
+    fs::rename(replacement, &second).unwrap();
+    drop(guard);
+    scan.await.unwrap().unwrap();
+
+    let track = db::get_track(&state, &id).await.unwrap().unwrap();
+    assert_eq!(track.file_path, first.to_string_lossy());
+}
+
+#[tokio::test]
 async fn one_watcher_path_reconciles_both_sides_of_a_swap() {
     let (_directory, state, placeholder_id) = state_with_track(Path::new("First.wav")).await;
     let first = state.music_dir.join("First.wav");
-    let second = state.music_dir.join("album/Second.wav");
+    let second = state.music_dir.join("album").join("Second.wav");
     fs::create_dir(second.parent().unwrap()).unwrap();
     fs::write(&first, b"first registered audio").unwrap();
     fs::write(&second, b"second registered audio").unwrap();
@@ -442,6 +482,40 @@ async fn ambiguous_moves_do_not_block_an_unrelated_edit() {
         assert_eq!(track.file_path, path.to_string_lossy());
     }
     assert!(db::get_track(&state, &unrelated).await.unwrap().is_none());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn watcher_finds_the_moved_original_when_only_the_copy_is_reported() {
+    let (_directory, state, placeholder_id) = state_with_track(Path::new("Old.flac")).await;
+    let original = state.music_dir.join("Old.flac");
+    let copy = state.music_dir.join("A copy.flac");
+    let moved = state.music_dir.join("Z moved.flac");
+    let target = state.music_dir.join("Artist - Song.flac");
+    fs::write(&original, b"first").unwrap();
+    let id = file_content_hash(&original).unwrap();
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE track SET id = ?1 WHERE id = ?2",
+            params![id, placeholder_id],
+        )
+        .unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    fs::copy(&original, &copy).unwrap();
+    fs::rename(&original, &moved).unwrap();
+
+    sync_changed_paths(state.clone(), vec![copy.clone()])
+        .await
+        .unwrap();
+
+    let track = db::get_track(&state, &id).await.unwrap().unwrap();
+    assert_eq!(track.file_path, target.to_string_lossy());
+    assert_eq!(fs::read(target).unwrap(), b"first");
+    assert_eq!(fs::read(copy).unwrap(), b"first");
+    assert!(!moved.exists());
 }
 
 #[tokio::test]

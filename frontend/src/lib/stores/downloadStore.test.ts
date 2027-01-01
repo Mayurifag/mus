@@ -46,6 +46,7 @@ describe("downloadStore", () => {
       thumbnailUrl: null,
       duration: null,
       tags: [],
+      pending: null,
       confirmation: null,
     });
   });

@@ -1075,6 +1075,124 @@ async fn scan_music_dir_preserves_track_identity_after_move() {
     assert!(renamed_path.exists());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_move_leaves_ambiguous_hard_links_in_place() {
+    let (_tmp, state) = make_state();
+    let original = state.music_dir.join("Artist - Song.wav");
+    write_silent_wav(&original);
+    scan_music_dir(state.clone()).await.unwrap();
+    let id = file_content_hash(&original).unwrap();
+    let first = state.music_dir.join("First.wav");
+    let second = state.music_dir.join("Second.wav");
+    fs::rename(&original, &first).unwrap();
+    fs::hard_link(&first, &second).unwrap();
+
+    scan_music_dir(state.clone()).await.unwrap();
+
+    let tracks = db::list_tracks(&state).await.unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, id);
+    assert!([first.as_path(), second.as_path()].contains(&Path::new(&tracks[0].file_path)));
+    assert_eq!(file_content_hash(&first).unwrap(), id);
+    assert_eq!(file_content_hash(&second).unwrap(), id);
+    assert!(!original.exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_move_rejects_an_identical_copy_substituted_while_waiting() {
+    let (_tmp, state) = make_state();
+    let original = state.music_dir.join("Artist - Song.mp3");
+    create_mp3(&original, "Song", "Artist");
+    scan_music_dir(state.clone()).await.unwrap();
+    let registered = db::list_tracks(&state).await.unwrap().remove(0);
+    let moved = state.music_dir.join("incoming.mp3");
+    let copy = state.data_dir.join("copy.mp3");
+    fs::rename(&original, &moved).unwrap();
+    fs::copy(&moved, &copy).unwrap();
+    let modified = fs::metadata(&moved).unwrap().modified().unwrap();
+    fs::set_times(&copy, fs::FileTimes::new().set_modified(modified)).unwrap();
+    let key = format!("track:{}", registered.id);
+    let guard = state.mutation_lock(key.clone()).await;
+    let scan = tokio::spawn(scan_music_dir(state.clone()));
+    timeout(Duration::from_secs(5), async {
+        while state.mutation_locks.lock().await[&key].strong_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    fs::rename(&copy, &moved).unwrap();
+    drop(guard);
+    scan.await.unwrap().unwrap();
+    assert!(!original.exists());
+    assert_eq!(file_content_hash(&moved).unwrap(), registered.id);
+    scan_music_dir(state.clone()).await.unwrap();
+    let track = db::get_track(&state, &registered.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.file_path, moved.to_string_lossy());
+    assert!(!original.exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_move_prefers_the_original_over_an_identical_copy_after_restart() {
+    let tmp = TempDir::new().unwrap();
+    let open = || {
+        test_state(
+            tmp.path().to_owned(),
+            Connection::open(tmp.path().join("test.db")).unwrap(),
+        )
+    };
+    let state = open();
+    let original = state.music_dir.join("Artist - Song.mp3");
+    create_mp3(&original, "Song", "Artist");
+    let second = state.music_dir.join("second.mp3");
+    fs::copy(&original, &second).unwrap();
+    let bytes = fs::read(&original).unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    let registered = db::list_tracks(&state).await.unwrap().remove(0);
+    let copy = state.music_dir.join("A copy.mp3");
+    let moved = state.music_dir.join("Z moved.mp3");
+    let spare = if Path::new(&registered.file_path) == original {
+        &second
+    } else {
+        &original
+    };
+    fs::rename(spare, &copy).unwrap();
+    fs::rename(&registered.file_path, &moved).unwrap();
+    drop(state);
+
+    let state = open();
+    scan_music_dir(state.clone()).await.unwrap();
+    let tracks = db::list_tracks(&state).await.unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, registered.id);
+    assert_eq!(tracks[0].added_at, registered.added_at);
+    assert_eq!(tracks[0].file_path, original.to_string_lossy());
+    assert!(!moved.exists());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert_eq!(fs::read(&copy).unwrap(), bytes);
+
+    let survivor = state.music_dir.join("Artist  - Song.mp3");
+    fs::rename(&copy, &survivor).unwrap();
+    fs::remove_file(&original).unwrap();
+    scan_music_dir(state.clone()).await.unwrap();
+    drop(state);
+
+    let state = open();
+    scan_music_dir(state.clone()).await.unwrap();
+    let tracks = db::list_tracks(&state).await.unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, registered.id);
+    assert_eq!(tracks[0].file_path, survivor.to_string_lossy());
+    assert_eq!(fs::read(&survivor).unwrap(), bytes);
+    assert!(!original.exists());
+}
+
 #[tokio::test]
 async fn scan_music_dir_skips_unchanged_existing_tracks() {
     let (_tmp, state) = make_state();
@@ -1127,7 +1245,7 @@ async fn scan_music_dir_detects_preserved_mtime_content_changes() {
         .unwrap();
     }
 
-    fs::write(&path, b"second").unwrap();
+    fs::write(&path, b"other").unwrap();
     set_mtime(&path, 2_000);
     scan_music_dir(state.clone()).await.unwrap();
 

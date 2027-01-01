@@ -37,6 +37,28 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(deleteOldCaches().then(() => self.clients.claim()));
 });
 
+async function fetchAsset(request: Request) {
+  let cache: Cache;
+  try {
+    cache = await caches.open(CACHE_NAME);
+    const cachedResponse = await cache.match(request);
+    if (cachedResponse) return cachedResponse;
+  } catch (error) {
+    console.error("[SW] Failed to read cached asset:", error);
+    return fetch(request);
+  }
+
+  const response = await fetch(request);
+  if (response.ok) {
+    try {
+      await cache.put(request, response.clone());
+    } catch (error) {
+      console.error("[SW] Failed to cache asset:", error);
+    }
+  }
+  return response;
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
 
@@ -50,23 +72,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
 
   if (isStaticAsset(url.pathname)) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
-        const cachedResponse = await cache.match(request);
-        if (cachedResponse) {
-          return cachedResponse;
-        }
-        const networkResponse = await fetch(request);
-        if (networkResponse.ok) {
-          try {
-            await cache.put(request, networkResponse.clone());
-          } catch (error) {
-            console.error("[SW] Failed to cache asset:", error);
-          }
-        }
-        return networkResponse;
-      }),
-    );
+    event.respondWith(fetchAsset(request));
     return;
   }
 

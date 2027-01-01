@@ -111,6 +111,28 @@ describe("service worker cache lifecycle", () => {
     expect(cacheStorage.match).not.toHaveBeenCalled();
   });
 
+  it.each(["open", "match"])(
+    "fetches the asset when cache %s fails",
+    async (operation) => {
+      const fetch = vi.fn().mockResolvedValue(new Response("chunk"));
+      vi.stubGlobal("fetch", fetch);
+      const read = operation === "open" ? cacheStorage.open : cache.match;
+      read.mockRejectedValueOnce(new Error("Storage unavailable"));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const event = dispatch(
+          "fetch",
+          new Request("https://mus.test/_app/immutable/chunks/app.js"),
+        );
+        expect(await (await event.response)?.text()).toBe("chunk");
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(log).toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
   it("returns network data even when cache storage is full", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("chunk")));
     cache.put.mockRejectedValueOnce(new Error("Quota exceeded"));

@@ -136,6 +136,14 @@ function reconcileLibrary(
     return false;
   });
   if (trackIndex(tracks, state.currentTrackId) === -1) {
+    if (state.is_shuffle && !state.searchShuffle && order.queueIds.length) {
+      const before = {
+        ...next,
+        playHistoryIds: history,
+        historyPosition: position - 1,
+      };
+      return { ...before, ...playbackStep(before, 1) };
+    }
     if (order.queueBackIds.length && !order.queueIds.length) {
       next.currentTrackId = upcomingTrackId(next) ?? fallback;
       next.queueBackIds = [];

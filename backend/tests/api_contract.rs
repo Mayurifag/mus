@@ -1178,7 +1178,7 @@ async fn scan_does_not_rename_a_track_edited_after_the_library_snapshot() {
     fs::copy(&old, &first).unwrap();
     fs::remove_file(old).unwrap();
     let first_id = mus_backend::files::file_content_hash(&first).unwrap();
-    let second = app.state.music_dir.join("b/Artist - Second.wav");
+    let second = app.state.music_dir.join("b").join("Artist - Second.wav");
     let second_id = mus_backend::files::file_content_hash(&second).unwrap();
     let key = format!("track:{first_id}");
     let guard = app.state.mutation_lock(key.clone()).await;
@@ -1582,15 +1582,19 @@ async fn stale_track_requests_reject_replacement_audio_before_scanner_reconcilia
         .await;
     assert_eq!(info.status(), StatusCode::CONFLICT);
     let mut events = app.state.events.subscribe();
-    let edit = app
-        .json(Method::PATCH, &uri, json!({"rename_file": true}))
-        .await;
-    assert_eq!(body_json(edit).await["status"], "queued");
-    let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(event.action_key.as_deref(), Some("track_update_failed"));
+    for edit in [json!({"rename_file": true}), json!({"title": "Changed"})] {
+        let response = app.json(Method::PATCH, &uri, edit).await;
+        assert_eq!(body_json(response).await["status"], "queued");
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.action_key.as_deref(), Some("track_update_failed"));
+        assert_eq!(
+            mus_backend::files::file_content_hash(&path).unwrap(),
+            replacement_id
+        );
+    }
     let deletion = app.request(Method::DELETE, &uri, Body::empty()).await;
     assert_eq!(deletion.status(), StatusCode::CONFLICT);
     assert_eq!(

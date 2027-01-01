@@ -11,9 +11,16 @@ use anyhow::{Result, anyhow, ensure};
 use tempfile::TempPath;
 
 use crate::files::{
-    AudioSourceChanged, file_signature, hash_audio_bytes, path_exists_as_different_file,
-    paths_are_same_entry,
+    AudioSourceChanged, audio_content_matches, file_signature, hash_audio_bytes,
+    path_exists_as_different_file, paths_are_same_entry,
 };
+
+pub(super) struct PublicationSource<'a> {
+    pub metadata: fs::Metadata,
+    pub hash: Option<&'a str>,
+    #[cfg(windows)]
+    pub windows_identity: Option<String>,
+}
 
 #[derive(Debug)]
 pub(crate) struct PublishedFile {
@@ -24,6 +31,8 @@ pub(crate) struct PublishedFile {
     file: fs::File,
     backup: Option<TempPath>,
     expected_hash: Option<String>,
+    #[cfg(windows)]
+    windows_identity: Option<String>,
 }
 
 fn verify_file(file: &fs::File, path: &Path, expected: &fs::Metadata) -> Result<()> {
@@ -50,6 +59,13 @@ impl PublishedFile {
     }
 
     fn verify(&self) -> Result<()> {
+        #[cfg(windows)]
+        if self.windows_identity.is_some() {
+            ensure!(
+                crate::files::windows_file_identity(&self.path) == self.windows_identity,
+                AudioSourceChanged
+            );
+        }
         verify_file(&self.file, &self.path, &self.metadata)
     }
 
@@ -138,27 +154,30 @@ pub(super) fn publish_file(
     destination: &Path,
     modified: Option<SystemTime>,
     cache_dir: &Path,
-    expected: fs::Metadata,
+    expected: PublicationSource<'_>,
     expected_hash: Option<String>,
 ) -> Result<PublishedFile> {
     if destination != original && path_exists_as_different_file(original, destination)? {
         return Err(anyhow!("A file with this name already exists"));
     }
-    let original_mtime = expected.modified()?;
+    let original_mtime = expected.metadata.modified()?;
+    let source_hash = expected.hash;
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(original)?;
-    verify_file(&file, original, &expected)?;
     let mut published = PublishedFile {
         path: original.to_path_buf(),
         original: original.to_path_buf(),
         original_mtime,
         file,
-        metadata: expected,
+        metadata: expected.metadata,
+        #[cfg(windows)]
+        windows_identity: expected.windows_identity,
         backup: None,
         expected_hash,
     };
+    published.verify()?;
     if let Some(source) = source {
         let mut staged = fs::File::open(source)?;
         let mut path = allocate_path(cache_dir, "backup", original)?;
@@ -172,6 +191,17 @@ pub(super) fn publish_file(
             }
         });
         published.verify()?;
+        // A writer can replace equal-length audio and restore the mtime while
+        // the backup is in progress. Non-Unix signatures have no change time.
+        #[cfg(not(unix))]
+        {
+            let backup_hash = crate::files::file_content_hash(&path)?;
+            ensure!(
+                source_hash.is_none_or(|hash| hash == backup_hash)
+                    && audio_content_matches(original, &backup_hash)?,
+                AudioSourceChanged
+            );
+        }
         path.disable_cleanup(true);
         published.backup = Some(path);
         let result = write_file(&mut staged, &mut published.file);
@@ -184,6 +214,8 @@ pub(super) fn publish_file(
             })?);
             return Err(published.rollback(error).0);
         }
+    } else if let Some(hash) = source_hash {
+        ensure!(audio_content_matches(original, hash)?, AudioSourceChanged);
     }
     if let Some(modified) = modified {
         if let Err(error) = published.file.set_modified(modified) {
@@ -219,6 +251,16 @@ pub(super) fn publish_file(
 }
 
 #[cfg(test)]
+fn test_source(path: &Path) -> Result<PublicationSource<'_>> {
+    Ok(PublicationSource {
+        metadata: fs::metadata(path)?,
+        hash: None,
+        #[cfg(windows)]
+        windows_identity: crate::files::windows_file_identity(path),
+    })
+}
+
+#[cfg(test)]
 pub(super) fn publish_updated_file(
     source: &Path,
     original: &Path,
@@ -232,7 +274,7 @@ pub(super) fn publish_updated_file(
         destination,
         modified,
         cache_dir,
-        fs::metadata(original)?,
+        test_source(original)?,
         None,
     )?
     .commit();
@@ -337,7 +379,7 @@ mod tests {
             destination,
             modified,
             source.parent().unwrap(),
-            fs::metadata(source)?,
+            test_source(source)?,
             None,
         )?
         .commit();
@@ -391,21 +433,32 @@ mod tests {
 
     #[test]
     fn a_changed_source_after_backup_is_never_overwritten() {
+        fn change_bytes(path: &Path, replace: bool) {
+            let mtime = fs::metadata(path).unwrap().modified().unwrap();
+            if replace {
+                fs::rename(path, path.with_extension("moved")).unwrap();
+            }
+            fs::write(path, COMPETING_BYTES).unwrap();
+            fs::set_times(path, fs::FileTimes::new().set_modified(mtime)).unwrap();
+        }
+
         for replace in [false, true] {
             let directory = tempfile::TempDir::new().unwrap();
             let original = directory.path().join("song.mp3");
             let cache = directory.path().join("cache");
             fs::create_dir(&cache).unwrap();
             let staged = cache.join("staged.mp3");
-            fs::write(&original, b"original").unwrap();
+            let before: &[u8] = if cfg!(unix) {
+                b"original"
+            } else {
+                b"original audio"
+            };
+            fs::write(&original, before).unwrap();
             fs::write(&staged, b"edited").unwrap();
             let change: fn(&Path) = if replace {
-                |path| {
-                    fs::rename(path, path.with_extension("moved")).unwrap();
-                    fs::write(path, COMPETING_BYTES).unwrap();
-                }
+                |path| change_bytes(path, true)
             } else {
-                |path| fs::write(path, COMPETING_BYTES).unwrap()
+                |path| change_bytes(path, false)
             };
             AFTER_BACKUP.with(|hook| hook.set(Some(change)));
             let error =
@@ -413,10 +466,7 @@ mod tests {
             assert!(error.is::<AudioSourceChanged>());
             assert_eq!(fs::read(&original).unwrap(), COMPETING_BYTES);
             if replace {
-                assert_eq!(
-                    fs::read(original.with_extension("moved")).unwrap(),
-                    b"original"
-                );
+                assert_eq!(fs::read(original.with_extension("moved")).unwrap(), before);
             }
             assert_eq!(fs::read_dir(cache).unwrap().count(), 1);
         }
@@ -440,7 +490,7 @@ mod tests {
             &destination,
             None,
             &cache,
-            fs::metadata(&original).unwrap(),
+            test_source(&original).unwrap(),
             Some(hash),
         )
         .expect_err("changed bytes accepted");
@@ -473,7 +523,7 @@ mod tests {
                 &destination,
                 None,
                 &cache,
-                fs::metadata(&original).unwrap(),
+                test_source(&original).unwrap(),
                 Some(hash),
             )
             .unwrap();

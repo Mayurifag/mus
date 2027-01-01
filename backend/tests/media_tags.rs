@@ -611,6 +611,25 @@ async fn ffmpeg_tag_rewrite_cleans_cache_after_failure() {
 }
 
 #[tokio::test]
+async fn tag_rewrite_keeps_a_partial_m4a_when_the_demuxer_reports_an_error() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("partial.m4a");
+    run(Command::new("ffmpeg")
+        .args(["-f", "lavfi", "-i", "sine=frequency=997:duration=5"])
+        .args(["-c:a", "aac", "-movflags", "+faststart"])
+        .arg(&path));
+    let mut partial = fs::read(&path).unwrap();
+    partial.truncate(partial.len() / 2);
+    fs::write(&path, &partial).unwrap();
+    let cache = tmp.path().join("cache");
+
+    let result = write_audio_tags(&path, &cache, "Edited", "Artist").await;
+    assert!(result.is_err());
+    assert_eq!(fs::read(path).unwrap(), partial);
+    assert!(fs::read_dir(cache).unwrap().next().is_none());
+}
+
+#[tokio::test]
 async fn extract_cover_supports_flac_embedded_cover() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("song.flac");

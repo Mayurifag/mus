@@ -17,6 +17,7 @@ interface DownloadStoreState {
   thumbnailUrl: string | null;
   duration: number | null;
   tags: string[];
+  pending: { draft: DownloadStoreState; reconnected: boolean } | null;
   confirmation: { url: string } | null;
 }
 
@@ -29,13 +30,12 @@ const initialState: DownloadStoreState = {
   thumbnailUrl: null,
   duration: null,
   tags: [],
+  pending: null,
   confirmation: null,
 };
 
 function createDownloadStore() {
   const { subscribe, set, update } = writable<DownloadStoreState>(initialState);
-  let pending: { draft: DownloadStoreState; reconnected: boolean } | null =
-    null;
 
   function jobEvent(
     state: "downloading" | "completed" | "failed",
@@ -44,7 +44,7 @@ function createDownloadStore() {
     update((current) => {
       if (
         current.state === "fetching_metadata" ||
-        (current.state === "awaiting_review" && !pending)
+        (current.state === "awaiting_review" && !current.pending)
       )
         return current;
       return { ...current, state, error };
@@ -83,33 +83,36 @@ function createDownloadStore() {
         duration,
         tags: tags ?? [],
       })),
-    beginConfirmation: (draft: DownloadStoreState) => {
-      pending = { draft, reconnected: false };
-    },
-    cancelConfirmation: (open: boolean) => {
-      if (pending) set(open ? pending.draft : initialState);
-      pending = null;
-    },
-    confirm: (url: string) => {
-      const reconnected = pending?.reconnected;
-      pending = null;
+    beginConfirmation: () =>
+      update((draft) => ({
+        ...draft,
+        pending: { draft, reconnected: false },
+      })),
+    cancelConfirmation: (open: boolean) =>
+      update((current) =>
+        open && current.pending ? current.pending.draft : initialState,
+      ),
+    confirm: (url: string) =>
       update((current) => ({
         ...current,
         state:
           current.state === "awaiting_review"
-            ? reconnected
+            ? current.pending?.reconnected
               ? "idle"
               : "downloading"
             : current.state,
+        pending: null,
         confirmation: { url },
-      }));
-    },
-    onConnect: () => {
-      if (pending) pending.reconnected = true;
-      update((current) =>
-        current.state === "downloading" ? initialState : current,
-      );
-    },
+      })),
+    onConnect: () =>
+      update((current) => {
+        const next = current.state === "downloading" ? initialState : current;
+        if (!current.pending) return next;
+        return {
+          ...next,
+          pending: { ...current.pending, reconnected: true },
+        };
+      }),
     startDownload: () => jobEvent("downloading"),
     setCompleted: () => jobEvent("completed"),
     downloadFailed: (error: string) => jobEvent("failed", error),

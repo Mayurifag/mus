@@ -12,9 +12,13 @@
   import { toast } from "svelte-sonner";
 
   let url = $state("");
+  const canStart = $derived(
+    !$downloadStore.pending &&
+      ["idle", "failed"].includes($downloadStore.state),
+  );
 
   async function handleDownload() {
-    if (!["idle", "failed"].includes($downloadStore.state)) return;
+    if (!canStart) return;
     if (!url.trim()) {
       toast.error("Please enter a URL");
       return;
@@ -86,9 +90,7 @@
   );
   const isCompleted = $derived($downloadStore.state === "completed");
   const hasError = $derived($downloadStore.state === "failed");
-  const isAwaitingReview = $derived($downloadStore.state === "awaiting_review");
   const canWriteFiles = $derived($permissionsStore.can_write_music_files);
-  let resetCompletedTimeout: ReturnType<typeof setTimeout> | null = null;
   let lastConfirmation: { url: string } | null = null;
 
   $effect(() => {
@@ -97,27 +99,6 @@
       lastConfirmation = confirmation;
       if (url.trim() === confirmation.url) url = "";
     }
-  });
-
-  $effect(() => {
-    if (resetCompletedTimeout) {
-      clearTimeout(resetCompletedTimeout);
-      resetCompletedTimeout = null;
-    }
-
-    if (isCompleted) {
-      resetCompletedTimeout = setTimeout(() => {
-        downloadStore.reset();
-        resetCompletedTimeout = null;
-      }, 2000);
-    }
-
-    return () => {
-      if (resetCompletedTimeout) {
-        clearTimeout(resetCompletedTimeout);
-        resetCompletedTimeout = null;
-      }
-    };
   });
 </script>
 
@@ -132,17 +113,14 @@
       <Input
         bind:value={url}
         placeholder="Enter YouTube URL or other supported link"
-        disabled={isDownloading || isCompleted || isAwaitingReview}
+        disabled={!canStart}
         onkeydown={handleKeydown}
         class="bg-muted/30 border-border/50 placeholder:text-muted-foreground/60 focus:border-accent/50 focus:ring-accent/20 text-sm"
       />
 
       <Button
         onclick={handleDownload}
-        disabled={isDownloading ||
-          isCompleted ||
-          isAwaitingReview ||
-          !url.trim()}
+        disabled={!canStart || !url.trim()}
         size="sm"
         class="w-full font-medium transition-all duration-200 {isDownloading ||
         isCompleted

@@ -154,14 +154,17 @@ def save_state(path, scope, source, tracks):
     pending.replace(path)
 
 
-def referenced_imports(tracks, root):
+def import_directories(tracks, root):
     depth = len(root.parts) + 1
-    candidates = {
+    return {
         Path(*path.parts[:depth])
         for track in tracks
         if len((path := Path(track["path"])).parts) > depth
     }
-    return {directory_id(path) for path in candidates}
+
+
+def referenced_imports(tracks, root):
+    return {directory_id(path) for path in import_directories(tracks, root)}
 
 
 def directory_id(path):
@@ -169,18 +172,21 @@ def directory_id(path):
     return stat.st_dev, stat.st_ino
 
 
-def clean_imports(tracks, root):
+def expired_imports(root):
     # If a prior AppleScript timed out, leave its inputs intact until Music
     # has had time to settle and we can read its catalog again.
-    referenced = referenced_imports(tracks, root)
     cutoff = time.time() - 600
-    for stage in root.glob("run-*"):
-        if (
-            stage.is_dir()
-            and not stage.is_symlink()
-            and stage.stat().st_mtime < cutoff
-            and directory_id(stage) not in referenced
-        ):
+    return {
+        stage
+        for stage in root.glob("run-*")
+        if stage.is_dir() and not stage.is_symlink() and stage.stat().st_mtime < cutoff
+    }
+
+
+def clean_imports(tracks, root):
+    referenced = referenced_imports(tracks, root)
+    for stage in expired_imports(root):
+        if directory_id(stage) not in referenced:
             shutil.rmtree(stage)
 
 
@@ -216,9 +222,9 @@ def import_tracks(incoming, tracks, desired, root, args):
     finally:
         # Music may reference these files instead of copying them. If the
         # catalog is unavailable, leave them for the next verified scan.
-        if indexed is not None and directory_id(staging) not in referenced_imports(
-            indexed, root
-        ):
+        if indexed is None:
+            os.utime(staging)
+        elif directory_id(staging) not in referenced_imports(indexed, root):
             shutil.rmtree(staging)
 
 
@@ -282,6 +288,12 @@ def sync(args):
         and not args.force
         and previous == current
     ):
+        expired = expired_imports(root)
+        media = state.get("media", {})
+        if expired and expired - import_directories(media.values(), root):
+            tracks = catalog(media, args)
+            clean_imports(tracks, root)
+            save_state(state_path, scope, current, tracks)
         status(f"{len(current)} source tracks; no changes{warning}")
         return
     if not args.preview:

@@ -238,6 +238,12 @@ pub(crate) fn verify_audio_source(
     Ok(())
 }
 
+// Call after checking the signature. Without Unix change time a same-length
+// replacement can keep the signature by restoring the modification time.
+pub(crate) fn audio_content_matches(path: &Path, expected_hash: &str) -> Result<bool> {
+    Ok(cfg!(unix) || file_content_hash(path)? == expected_hash)
+}
+
 pub(crate) fn system_time_nanos(time: SystemTime) -> Option<u128> {
     time.duration_since(UNIX_EPOCH)
         .ok()
@@ -266,6 +272,33 @@ pub fn inode(meta: &fs::Metadata) -> Option<i64> {
 /// Returns `None` on platforms without the Unix inode representation.
 pub fn inode(_: &fs::Metadata) -> Option<i64> {
     None
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_file_identity(path: &Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    let file = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+        .ok()?;
+    let info = winapi_util::file::information(&file).ok()?;
+    if info.number_of_links() != 1 || !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let created = info.creation_time()?;
+    let file_id::FileId::HighRes {
+        volume_serial_number,
+        file_id,
+    } = file_id::get_high_res_file_id(path).ok()?
+    else {
+        return None;
+    };
+    (volume_serial_number != 0 && file_id != 0)
+        .then(|| format!("{volume_serial_number:x}:{file_id:x}:{created:x}"))
 }
 
 #[cfg(test)]

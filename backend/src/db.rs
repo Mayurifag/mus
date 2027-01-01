@@ -33,6 +33,8 @@ pub(crate) use player::{load_player_state, save_player_state};
 pub use schema::init_db;
 pub(crate) use tags::set_track_tags;
 pub use tags::{set_download_tags, track_tags_finalized};
+#[cfg(windows)]
+pub(crate) use tracks::refresh_windows_identity;
 pub(crate) use tracks::{
     ScanTrack, TrackMove, TrackSource, artist_values, delete_track_row, errored_tracks,
     get_track_source, library_snapshot, list_tracks_by_category, registered_track_id,

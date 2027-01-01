@@ -15,7 +15,7 @@ use crate::{
     process::run_command_status,
 };
 
-use super::files::{PublishedFile, allocate_path, publish_file};
+use super::files::{PublicationSource, PublishedFile, allocate_path, publish_file};
 use super::id3_tags::{needs_standardization, rewrite_to_temp, supports_id3};
 use super::{metadata::whole_seconds, read_cut_source};
 
@@ -78,9 +78,16 @@ impl PreparedAudioUpdate<'_> {
         let content_changed = self.staged.is_some();
         let changed = content_changed || self.original != self.destination;
         if changed {
-            self.publish_for_edit(inode, signature, None)
-                .await?
-                .commit();
+            self.publish_for_edit(
+                inode,
+                signature,
+                None,
+                None,
+                #[cfg(windows)]
+                None,
+            )
+            .await?
+            .commit();
         } else if signature.is_some() || inode.is_some() {
             verify_audio_source(&tokio::fs::metadata(&path).await?, inode, signature)?;
         }
@@ -95,9 +102,12 @@ impl PreparedAudioUpdate<'_> {
         self,
         inode: Option<i64>,
         signature: Option<&str>,
+        source_hash: Option<&str>,
         expected_hash: Option<&str>,
+        #[cfg(windows)] windows_identity: Option<String>,
     ) -> Result<PublishedFile> {
         let signature = signature.map(str::to_owned);
+        let source_hash = source_hash.map(str::to_owned);
         let expected_hash = expected_hash.map(str::to_owned);
         let original = self.original.to_path_buf();
         let destination = self.destination.to_path_buf();
@@ -113,7 +123,12 @@ impl PreparedAudioUpdate<'_> {
                 &destination,
                 modified,
                 &cache_dir,
-                metadata,
+                PublicationSource {
+                    metadata,
+                    hash: source_hash.as_deref(),
+                    #[cfg(windows)]
+                    windows_identity,
+                },
                 expected_hash,
             )
         })
@@ -348,7 +363,10 @@ async fn rewrite_audio_to_temp(
 ) -> Result<TempPath> {
     let tmp = staging_file(cache_dir, "audio", path).await?;
     let mut command = Command::new("ffmpeg");
-    command.args(["-y", "-i"]).arg(path);
+    command
+        .args(["-nostdin", "-xerror", "-abort_on", "empty_output_stream"])
+        .args(["-y", "-i"])
+        .arg(path);
     if let Some(jpeg_path) = update.cover_jpeg_path {
         command.args(["-i"]).arg(jpeg_path);
         command.args([

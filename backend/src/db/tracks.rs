@@ -106,9 +106,14 @@ pub(crate) struct ScanTrack {
     pub file_path: String,
     pub title: String,
     pub artist: String,
+    #[cfg(not(windows))]
     pub inode: Option<i64>,
     pub file_signature: Option<String>,
     pub complete: bool,
+    #[cfg(windows)]
+    pub windows_identity: Option<String>,
+    #[cfg(windows)]
+    pub keep_filename: bool,
 }
 
 impl From<Track> for ScanTrack {
@@ -118,9 +123,14 @@ impl From<Track> for ScanTrack {
             file_path: track.file_path,
             title: track.title,
             artist: track.artist,
+            #[cfg(not(windows))]
             inode: track.inode,
             file_signature: track.file_signature,
             complete: track.processing_status == "COMPLETE",
+            #[cfg(windows)]
+            windows_identity: None,
+            #[cfg(windows)]
+            keep_filename: false,
         }
     }
 }
@@ -152,12 +162,19 @@ pub(crate) async fn scan_tracks(
         })
         .transpose()?;
     run(state, move |conn| {
-        let columns = "SELECT id, file_path, title, artist, inode, file_signature,
-                              processing_status = 'COMPLETE' FROM track";
+        let fields = "SELECT id, file_path, title, artist, file_signature,
+                             processing_status = 'COMPLETE'";
+        #[cfg(windows)]
+        let columns = format!(
+            "{fields}, identity, coalesce(keep_filename, 0)
+             FROM track LEFT JOIN windows_file_identity ON track_id = id"
+        );
+        #[cfg(not(windows))]
+        let columns = format!("{fields}, inode FROM track");
         let sql = if paths.is_some() {
             format!("{columns} WHERE file_path IN (SELECT value FROM json_each(?1))")
         } else {
-            columns.to_owned()
+            columns
         };
         let mut stmt = conn.prepare(&sql)?;
         Ok(stmt
@@ -167,9 +184,14 @@ pub(crate) async fn scan_tracks(
                     file_path: row.get(1)?,
                     title: row.get(2)?,
                     artist: row.get(3)?,
-                    inode: row.get(4)?,
-                    file_signature: row.get(5)?,
-                    complete: row.get(6)?,
+                    file_signature: row.get(4)?,
+                    complete: row.get(5)?,
+                    #[cfg(not(windows))]
+                    inode: row.get(6)?,
+                    #[cfg(windows)]
+                    windows_identity: row.get(6)?,
+                    #[cfg(windows)]
+                    keep_filename: row.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -285,14 +307,56 @@ pub async fn save_track(
     .await
 }
 
+#[cfg(windows)]
+pub(crate) async fn refresh_windows_identity(
+    state: &AppState,
+    track: &ScanTrack,
+    identity: Option<String>,
+) -> Result<()> {
+    let id = track.id.clone();
+    let path = track.file_path.clone();
+    run(state, move |conn| {
+        conn.execute(
+            "INSERT INTO windows_file_identity (track_id, identity, keep_filename)
+             SELECT id, ?3, 0 FROM track WHERE id = ?1 AND file_path = ?2
+             ON CONFLICT(track_id) DO UPDATE SET identity = excluded.identity",
+            params![id, path, identity],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(windows)]
+fn save_windows_identity(
+    conn: &Connection,
+    id: &str,
+    identity: Option<&str>,
+    keep_filename: bool,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO windows_file_identity (track_id, identity, keep_filename) VALUES (?1, ?2, ?3)
+         ON CONFLICT(track_id) DO UPDATE SET
+            identity = excluded.identity, keep_filename = excluded.keep_filename",
+        params![id, identity, keep_filename],
+    )?;
+    Ok(())
+}
+
 pub(crate) async fn upsert_scanned_track(
     state: &AppState,
     track: &Track,
     existing_id: Option<&str>,
+    #[cfg(windows)] windows_identity: Option<String>,
 ) -> Result<(i64, Vec<Tag>)> {
     let track = track.clone();
     let existing_id = existing_id.map(str::to_owned);
     run(state, move |conn| {
+        #[cfg(windows)]
+        ensure!(
+            crate::files::windows_file_identity(Path::new(&track.file_path)) == windows_identity,
+            AudioSourceChanged
+        );
         let tx = conn.transaction()?;
         let previous_title: Option<String> = tx
             .query_row(
@@ -352,6 +416,8 @@ pub(crate) async fn upsert_scanned_track(
                 |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
             )?
         };
+        #[cfg(windows)]
+        save_windows_identity(&tx, &track.id, windows_identity.as_deref(), false)?;
         if !finalized {
             refresh_inferred_tags(&tx, &track.id, previous_title.as_deref(), &track.title)?;
         }
@@ -383,6 +449,10 @@ pub(crate) struct TrackMove {
     pub updated_at: i64,
     pub inode: Option<i64>,
     pub file_signature: String,
+    #[cfg(windows)]
+    pub windows_identity: Option<String>,
+    #[cfg(windows)]
+    pub keep_filename: bool,
 }
 
 pub(crate) async fn relocate_tracks(
@@ -430,6 +500,13 @@ pub(crate) async fn relocate_tracks(
                             change.id
                         ],
                         row_to_track,
+                    )?;
+                    #[cfg(windows)]
+                    save_windows_identity(
+                        &tx,
+                        &track.id,
+                        change.windows_identity.as_deref(),
+                        change.keep_filename,
                     )?;
                     track.tags = track_tags(&tx, &track.id)?;
                     Ok(track)

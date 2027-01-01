@@ -8,6 +8,7 @@ interface ArtworkQuery {
   album?: string;
 }
 
+const maxCachedQueries = 32;
 const resultsCache = new Map<string, ArtworkSearchResult[]>();
 
 function searchParams({ title, artist, album }: ArtworkQuery): URLSearchParams {
@@ -40,10 +41,17 @@ export async function searchArtworkStream({
   if (!response.ok) await handleApiResponse(response, "searchArtworkStream");
   if (!response.body) throw new Error("Artwork stream response had no body");
 
+  let receivedResults = false;
   const publish = (line: string) => {
     if (!line.trim()) return;
     const results = JSON.parse(line) as ArtworkSearchResult[];
+    receivedResults = true;
+    resultsCache.delete(key);
     resultsCache.set(key, results);
+    if (resultsCache.size > maxCachedQueries) {
+      const oldest = resultsCache.keys().next();
+      if (!oldest.done) resultsCache.delete(oldest.value);
+    }
     onResults(results);
   };
   const reader = response.body.getReader();
@@ -58,6 +66,10 @@ export async function searchArtworkStream({
       for (const line of lines) publish(line);
       if (done) {
         publish(buffer);
+        if (!receivedResults && cached) {
+          resultsCache.delete(key);
+          onResults([]);
+        }
         break;
       }
     }

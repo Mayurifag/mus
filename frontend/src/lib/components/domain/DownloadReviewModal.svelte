@@ -4,11 +4,16 @@
   import LazyTrackMetadataModal from "./LazyTrackMetadataModal.svelte";
 
   let open = $state(false);
-  let confirming = false;
   const isAwaitingReview = $derived($downloadStore.state === "awaiting_review");
 
   $effect(() => {
     if (isAwaitingReview) open = true;
+  });
+
+  $effect(() => {
+    if ($downloadStore.state !== "completed" || $downloadStore.pending) return;
+    const timeout = setTimeout(downloadStore.reset, 2000);
+    return () => clearTimeout(timeout);
   });
 
   async function confirm(
@@ -19,8 +24,7 @@
   ) {
     const url = $downloadStore.url;
     if (!url) throw new Error("Missing download URL");
-    confirming = true;
-    downloadStore.beginConfirmation($downloadStore);
+    downloadStore.beginConfirmation();
     try {
       await confirmDownload(url, title, artist, artworkUrl, tags);
       downloadStore.confirm(url);
@@ -28,13 +32,11 @@
     } catch (error) {
       downloadStore.cancelConfirmation(open);
       throw error;
-    } finally {
-      confirming = false;
     }
   }
 
   function close() {
-    if (!confirming && $downloadStore.state === "awaiting_review")
+    if (!$downloadStore.pending && $downloadStore.state === "awaiting_review")
       downloadStore.reset();
     open = false;
   }
